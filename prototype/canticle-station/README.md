@@ -773,6 +773,18 @@ stream as a binding must (*Joining a run*), and prints:
 carries `untrusted: true`, the §14.13 notice and `sig` (from the record's admission). `--unsafe-raw` (with
 `--json` only) prints the daemon's records as received, for debugging; never hand that output to a session.
 
+`--metadata-only` (with `--json` only, never with `--unsafe-raw`) prints each item as its identity,
+timing, admission and signature verdict, built field by field: station and stream names, `class`, `scope`,
+`epoch`, `seq`, `stream_id`, `kind`, the issued, expiry, heard and local-expiry times, `admission`,
+`disposition`, `dedup`, `sig`, and `eligible` with `ineligible` (`signature`, `not_surfaced` or `carried`, the
+first that applies). No body, purpose, state key, lens, lineage, body reference or key id is printed, so no
+payload bytes leave the tap; presence is the station's name and state. It is for a watcher that must read that
+something was heard, never what (an absence watcher, temporal-thornfield-frond#70). Metadata-only is never
+unverified: the host daemon verifies the full signed frame before the record reaches the connection (§14.1),
+`sig` is `valid` only when the admission is `verified`, and anything else is `eligible: false`,
+`ineligible: signature`. The tap process still receives the record whole over the socket; only what it prints
+is narrowed.
+
 With `--follow` it then prints new items, `[canticle:withdrawn]` (pluck, supersession, expiry), presence and
 health changes, `[canticle:records-lost]` on a live gap, and `[canticle:ended]` when the daemon says `bye` or `fatal` or the connection closes. A
 daemon restart ends the connection (exit 3); run `tap` again to join the new run with a fresh snapshot, so
@@ -888,6 +900,9 @@ CI (`.github/workflows/tests.yml`, job `station-tests`) runs the same suite from
     watermark as `records_lost`, a truncated snapshot, malformed streams refused;
   - the landing: the banner outside the wrapper, the payload defanged, `sig` from the admission, `--json`
     defanged and marked untrusted unless `--unsafe-raw`;
+  - `--metadata-only`: identity, timing, admission and the verdict only, a verified item eligible and any other
+    admission `ineligible: signature`, one-shot and followed, through the daemon too, with no body, purpose,
+    state key, lineage, body reference or key id in the output; refused without `--json` or with `--unsafe-raw`;
   - against the daemon in-process: live items, a plucked item not shown, two taps beside another binding
     without disturbing it, a refused uid, no daemon, and `--follow` ending on `bye` with 0 and on `fatal` with 4;
   - pilot round 2b's two losses, with a `canticle daemon` process and a `canticle tap --follow` process: TERM

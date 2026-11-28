@@ -467,6 +467,9 @@ def cmd_tap(a) -> int:
     if a.unsafe_raw and not a.json:
         print("--unsafe-raw applies only with --json", file=sys.stderr)
         return 1
+    if a.metadata_only and (not a.json or a.unsafe_raw):
+        print("--metadata-only applies only with --json, and never with --unsafe-raw", file=sys.stderr)
+        return 1
     try:
         tune = [parse_tune(t) for t in a.tune] if a.tune else None
     except ValueError as e:
@@ -480,7 +483,7 @@ def cmd_tap(a) -> int:
             loop.add_signal_handler(sig, stop.set)
         return await tap(sock, TapView(tune), sys.stdout, follow=a.follow, as_json=a.json,
                          raw=a.unsafe_raw, timeout_s=a.timeout,
-                         stop=stop)
+                         stop=stop, metadata=a.metadata_only)
 
     try:
         return asyncio.run(main())
@@ -974,6 +977,9 @@ def main(argv=None) -> int:
                     "and each item is marked untrusted with the §14.13 notice")
     tp.add_argument("--unsafe-raw", action="store_true", help="with --json: the daemon's records as received, "
                     "nothing defanged or marked (for debugging; never pass this output to a session)")
+    tp.add_argument("--metadata-only", action="store_true", help="with --json: each item as identity, timing, "
+                    "admission and the signature verdict only (eligible, or ineligible with the reason); no body, "
+                    "purpose, state key, lineage, body reference or key id, so no payload bytes are printed")
     tp.add_argument("--timeout", type=float, default=5.0, help="seconds to wait to connect and for the snapshot")
     tp.set_defaults(fn=cmd_tap)
 

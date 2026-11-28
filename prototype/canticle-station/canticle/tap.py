@@ -436,15 +436,65 @@ def json_item(rec: dict, raw: bool = False) -> dict:
     return out
 
 
-def json_change(kind: str, data: dict, raw: bool = False) -> dict:
+#: What ``--metadata-only`` keeps of an item: identity, timing, admission and the signature verdict, field by field.
+#: Nothing a station chose as text (body, purpose, state key, lens, lineage, body reference) and no key id.
+METADATA_TIMES = ("issued_at", "expires_at", "heard_at", "local_expiry_at", "offset_ms")
+
+
+def metadata_item(rec: dict, carried: bool = False) -> dict:
+    """An item for ``--json --metadata-only``: built from named fields, never by copying and deleting, so a field
+    the record gains later cannot leak through. The signature verdict is the host daemon's: it verified the full
+    signed frame before the record reached this connection (§14.1), and ``sig`` is ``valid`` only when the record's
+    admission is ``verified``. An item that is not verified, not surfaced, or carried over a gap is ``eligible:
+    false`` with the reason, first match: ``signature``, ``not_surfaced``, ``carried``."""
+    fr = rec.get("frame") or {}
+    times = rec.get("times") or {}
+    verified = rec.get("admission") == "verified"
+    surfaced = rec.get("disposition") == "surface"
+    why = "signature" if not verified else "not_surfaced" if not surfaced else "carried" if carried else None
+    return {
+        "station": (rec.get("station") or {}).get("name"),
+        "stream": rec.get("stream"),
+        "class": rec.get("class"),
+        "scope": rec.get("scope"),
+        "epoch": fr.get("epoch"),
+        "seq": fr.get("seq"),
+        "stream_id": fr.get("stream_id"),
+        "kind": fr.get("kind"),
+        "times": {k: times.get(k) for k in METADATA_TIMES},
+        "admission": rec.get("admission"),
+        "disposition": rec.get("disposition"),
+        "dedup": rec.get("dedup"),
+        "sig": "valid" if verified else "unavailable",
+        "eligible": why is None,
+        "ineligible": why,
+    }
+
+
+def summary_metadata(view: TapView, now_ms: int) -> dict:
+    """``--json --metadata-only``: the summary with every item as ``metadata_item`` and presence by name and state
+    only. The header words are the same as ``summary_json``'s."""
+    return {"metadata_only": True, "run": view.run, "manifest_sha256": (view.hello or {}).get("manifest_sha256"),
+            "snapshot": view.snapshot, "receive": view.receive(), "omitted": view.omitted,
+            "health": None if view.health is None else
+            {"state": view.health.get("state"), "reasons": view.health.get("reasons")},
+            "presence": [{"station": (p.get("station") or {}).get("name"), "state": view.presence_state(p)}
+                         for p in view.presence.values() if view.tuned_station(p["station"].get("name") or "")],
+            "items": [metadata_item(r) for r in view.live(now_ms)],
+            "carried": [metadata_item(r, carried=True) for r in view.carried(now_ms)]}
+
+
+def json_change(kind: str, data: dict, raw: bool = False, metadata: bool = False) -> dict:
     if kind == "item":
-        return {"change": kind, "item": json_item(data, raw)}
+        return {"change": kind, "item": metadata_item(data) if metadata else json_item(data, raw)}
     if kind == "records_lost":
         return {"change": kind, "missing": data["missing"], "total": data["total"],
                 "receive": {"health": "degraded", "reasons": ["records_lost"]}}
     if kind == "withdrawn":
         return {"change": kind, "idem": data["idem"], "reason": data.get("reason"),
                 "station": data["frame"]["station"], "stream": data["frame"].get("stream")}
+    if metadata and kind == "presence":
+        return {"change": kind, "station": (data.get("station") or {}).get("name"), "state": data.get("state")}
     return {"change": kind, "record": data}
 
 
@@ -481,8 +531,12 @@ def render_change(kind: str, data: dict, now_ms: int) -> str:
 
 async def tap(socket_path: str, view: TapView, out: TextIO, follow: bool = False, as_json: bool = False,
               raw: bool = False, timeout_s: float = 5.0, now_ms: Optional[Callable[[], int]] = None,
-              stop: Optional[asyncio.Event] = None) -> int:
-    """Connect, ask for the join snapshot, print. Returns the exit status; raises TapError on failure."""
+              stop: Optional[asyncio.Event] = None, metadata: bool = False) -> int:
+    """Connect, ask for the join snapshot, print. Returns the exit status; raises TapError on failure. With
+    ``metadata`` (``--metadata-only``, JSON only), items are ``metadata_item``: no payload bytes are printed."""
+    if metadata and (raw or not as_json):
+        raise TapError("usage", "--metadata-only applies only with --json, and never with --unsafe-raw")
+    summarize = (lambda v, t: summary_metadata(v, t)) if metadata else (lambda v, t: summary_json(v, t, raw))
     from . import runner
     clock = now_ms or runner.now_ms
     try:
@@ -529,10 +583,10 @@ async def tap(socket_path: str, view: TapView, out: TextIO, follow: bool = False
                 raise TapError("refused" if view.hello is None else "closed", why)
             view.apply(rec)
         if not follow:
-            print(json.dumps(summary_json(view, clock(), raw)) if as_json else summary(view, clock()), file=out,
+            print(json.dumps(summarize(view, clock())) if as_json else summary(view, clock()), file=out,
                   flush=True)
             return 0
-        print(json.dumps({"tap": summary_json(view, clock(), raw)}) if as_json else summary(view, clock()),
+        print(json.dumps({"tap": summarize(view, clock())}) if as_json else summary(view, clock()),
               file=out, flush=True)
         while stop is None or not stop.is_set():
             read = asyncio.ensure_future(next_record(None))
@@ -552,7 +606,7 @@ async def tap(socket_path: str, view: TapView, out: TextIO, follow: bool = False
                 return 0 if view.ended == "bye" else 4
             for kind, data in view.apply(rec):
                 if as_json:
-                    print(json.dumps(json_change(kind, data, raw)), file=out, flush=True)
+                    print(json.dumps(json_change(kind, data, raw, metadata)), file=out, flush=True)
                 else:
                     print(render_change(kind, data, clock()) + "\n", file=out, flush=True)
         return 0

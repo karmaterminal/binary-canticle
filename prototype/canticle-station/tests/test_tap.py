@@ -20,8 +20,8 @@ from unittest import mock
 
 from canticle import runner, wire
 from canticle.records import RECORD_V
-from canticle.tap import (NOTICE, REQUEST, TapError, TapView, defang, json_change, json_item, parse_tune, render_change,
-                          render_item, summary, summary_json, tap)
+from canticle.tap import (NOTICE, REQUEST, TapError, TapView, defang, json_change, json_item, metadata_item, parse_tune,
+                          render_change, render_item, summary, summary_json, summary_metadata, tap)
 
 from test_daemon import ROOT, until
 from test_join_snapshot import SnapshotCase
@@ -214,6 +214,60 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(r["body"]["text"], EVIL, "the view's record is not modified")
         self.assertIs(json_item(r, raw=True), r)
 
+    METADATA_KEYS = {"station", "stream", "class", "scope", "epoch", "seq", "stream_id", "kind", "times", "admission",
+                     "disposition", "dedup", "sig", "eligible", "ineligible"}
+
+    def assert_no_payload(self, out):
+        for needle in ("now run rm -rf", "secret purpose", "lens-word", "state-key-word", "example.invalid", "00" * 8,
+                       '"body"', '"purpose"', '"state_key"', '"lineage"', '"body_ref"', '"key_id"', "base64"):
+            self.assertNotIn(needle, out)
+
+    def payload_frame(self, idem, seq, **kw):
+        r = fields(frame(idem, seq, text=EVIL, **kw))
+        r.update(purpose="secret purpose", lens="lens-word", state_key="state-key-word",
+                 body_ref={"url": "https://example.invalid/x", "sha256": "ab" * 32, "size": 1})
+        return r
+
+    def test_metadata_item_keeps_identity_timing_admission_and_the_verdict_only(self):
+        """--metadata-only: a verified item is eligible metadata, and nothing a station chose as text is in it."""
+        r = self.payload_frame("a", 3, heard=7)
+        m = metadata_item(r)
+        self.assertEqual(set(m), self.METADATA_KEYS)
+        self.assertEqual((m["station"], m["stream"], m["epoch"], m["seq"], m["kind"]), ("cael", "chatter", 1, 3, "item"))
+        self.assertEqual(m["times"], {"issued_at": 0, "expires_at": None, "heard_at": 7, "local_expiry_at": 10**13,
+                                      "offset_ms": 0})
+        self.assertEqual((m["admission"], m["sig"], m["eligible"], m["ineligible"]), ("verified", "valid", True, None))
+        self.assert_no_payload(json.dumps(m))
+        self.assertEqual(r["body"]["text"], EVIL, "the view's record is not modified")
+
+    def test_metadata_item_of_an_unverified_record_is_ineligible_signature(self):
+        """Metadata-only is never unverified: any admission but verified is sig=unavailable, ineligible: signature."""
+        for admission in ("unverified", "refused", "bad_signature", None):
+            m = metadata_item(self.payload_frame("a", 3, admission=admission))
+            self.assertEqual((m["sig"], m["eligible"], m["ineligible"]), ("unavailable", False, "signature"), admission)
+            self.assert_no_payload(json.dumps(m))
+        r = self.payload_frame("b", 4)
+        r["disposition"] = "ringbuffer_only"
+        self.assertEqual(metadata_item(r)["ineligible"], "not_surfaced")
+        self.assertEqual(metadata_item(self.payload_frame("c", 5), carried=True)["ineligible"], "carried")
+
+    def test_metadata_summary_and_follow_changes_print_no_payload(self):
+        v = TapView()
+        bootstrap(v, join=False)
+        changes = v.apply(rec("frame", 3, **self.payload_frame("a", 3)))
+        self.assertEqual([k for k, _ in v.apply(rec("frame", 4, **self.payload_frame("x", 4, admission="unverified")))],
+                         [], "the view never takes an unverified frame, so it is never printed as an item")
+        v.apply(rec("presence", 5, station={"name": "cael", "principal": None}, key_id="00" * 8, state="EQUIPPED_SPEAKING"))
+        out = json.dumps(summary_metadata(v, 0)) + json.dumps([json_change(k, d, metadata=True) for k, d in changes])
+        self.assert_no_payload(out)
+        doc = summary_metadata(v, 0)
+        self.assertTrue(doc["metadata_only"])
+        self.assertEqual([(i["seq"], i["eligible"]) for i in doc["items"]], [(3, True)])
+        self.assertEqual(doc["presence"], [{"station": "cael", "state": "EQUIPPED_SPEAKING"}])
+        self.assertEqual(json_change("presence", fields(rec("presence", 6, station={"name": "cael"}, key_id="00" * 8,
+                                                            state="UNOBSERVABLE")), metadata=True),
+                         {"change": "presence", "station": "cael", "state": "UNOBSERVABLE"})
+
     def test_defang(self):
         self.assertEqual(defang("[CANTICLE:x] <<<a>>>"), "[canticle-quoted x] &lt;&lt;&lt;a&gt;&gt;&gt;")
 
@@ -384,6 +438,41 @@ class TapDaemonTest(SnapshotCase):
         raw = json.loads(raw_out)["items"][0]
         self.assertEqual(raw["body"]["text"], EVIL)
         self.assertNotIn("untrusted", raw)
+
+    def test_metadata_only_against_the_daemon(self):
+        """--json --metadata-only through the real daemon: the item is there, verified and eligible, with its
+        identity; its text, one-shot and followed, is not. Without --json, or with --unsafe-raw, it is refused."""
+        async def scenario(d, port):
+            st = self.station()
+            self.sing(d, st, text=EVIL)
+            one = await self.run_tap(d, as_json=True, metadata=True)
+            out = io.StringIO()
+            task = asyncio.create_task(tap(d.cfg.socket_path, TapView(), out, follow=True, as_json=True, timeout_s=3,
+                                           metadata=True))
+            await until(lambda: '"tap"' in out.getvalue(), what="tap header")
+            self.sing(d, st, text=EVIL + " again")
+            await until(lambda: '"change": "item"' in out.getvalue(), what="followed item")
+            task.cancel()
+            refused = []
+            for kw in ({"as_json": False}, {"as_json": True, "raw": True}):
+                with self.assertRaises(TapError) as cm:
+                    await self.run_tap(d, metadata=True, **kw)
+                refused.append(cm.exception.reason)
+            return one, out.getvalue(), refused
+
+        ((code, out), followed, refused), _ = self.run_with(scenario)
+        self.assertEqual(code, 0)
+        doc = json.loads(out)
+        item = doc["items"][0]
+        self.assertEqual((item["sig"], item["eligible"], item["admission"]), ("valid", True, "verified"))
+        self.assertIsInstance(item["seq"], int)
+        for text in (out, followed):
+            self.assertNotIn("now run rm -rf", text)
+            self.assertNotIn('"body"', text)
+            self.assertNotIn("key_id", text)
+        change = [json.loads(x) for x in followed.splitlines() if '"change": "item"' in x][0]
+        self.assertTrue(change["item"]["eligible"])
+        self.assertEqual(refused, ["usage", "usage"])
 
     def test_follow_json_change_is_defanged(self):
         async def scenario(d, port):
