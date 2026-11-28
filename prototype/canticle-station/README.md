@@ -620,6 +620,10 @@ record per line.
   reconciles it (below).
 - **Output.** Records go only to the socket: `frame` records carry item text (RFC §19.7). `hello`, `fatal` and
   `bye` are copied to stderr.
+- **Metadata socket (#201).** A second socket, `daemon.metadata.sock` beside `daemon.sock` by default
+  (`--metadata-socket PATH`; `--no-metadata-socket` serves none), carries every record as its metadata projection
+  only: [The metadata-only socket](#the-metadata-only-socket-201-not-in-the-rfc). It is made and checked as the
+  first one is (same directory rules, mode 0600, `--allow-uid`), and shares its connection cap and queue rules.
 - **Inbound.** A peer's first line may be a join-snapshot request ([Join snapshot](#join-snapshot-bc-1b-d36-84)). Publishing over the socket
   (sing/hush, §15) is not in this slice: every other line a peer sends is read, counted
   (`health.snapshots.ignored`) and discarded. End of stream from a peer closes its connection (a half-closed
@@ -741,6 +745,58 @@ binding that wants the run's current state sends, as its first line on the socke
 - **Counters.** `health.snapshots`: `requested`, `served`, `truncated`, `deferred`, `closed` (the connection
   ended before its snapshot was written, or its deferral ran out) and `ignored` (inbound lines not served).
 
+### The metadata-only socket (#201, not in the RFC)
+
+For a reader that must learn that something was heard and never what: an absence watcher
+(temporal-thornfield-frond#70) reads "canticle metadata, never the text". Filtering in the reader cannot give that,
+because the reader would still be sent the record. So the daemon does the projection (`canticle/metadata.py`),
+before any byte is queued for a connection on the metadata socket:
+
+- **What a metadata connection is sent.** Every line has `v: "canticle-receptor-metadata/1"` (it is not record v1:
+  record v1's required fields are missing), with the full record's own `type`, `rec_seq` and `run`, so the
+  bootstrap, the join snapshot and the gap rules work as in [Join snapshot](#join-snapshot-bc-1b-d36-84). Then, by
+  type, only these fields:
+
+  | `type` | Fields besides `v`, `type`, `rec_seq`, `run` |
+  |---|---|
+  | `hello` | `metadata_only: true`, `join_snapshot`, `manifest_sha256` |
+  | `landing_state`, `bye` | none |
+  | `frame` | `ref`; `station` as `{name}`; `stream`; `class`; `scope`; `frame` as `{epoch, stream_id, seq, kind}`; `times` as `{issued_at, expires_at, heard_at, local_expiry_at, offset_ms}`; `admission`; `disposition`; `dedup` |
+  | `retract` | `ref` (the withdrawn item's), `reason` |
+  | `presence` | `ref`, `station` as `{name}`, `state` |
+  | `health` | `state`, `reasons` (`no_datagrams`, `records_lost`, `clock_skew`), `last_datagram_at` |
+  | `snapshot` | `snap_seq`, `entry` as `{frame: …}` or `{presence: …}`, projected as the rows above |
+  | `snapshot_end` | `watermark`, `count`, `truncated`, `omitted` |
+  | `fatal` | `reason` |
+
+  Each kept word is checked against its closed set (admissions, dispositions, retract reasons, presence states,
+  classes, scopes) or grammar (station and stream names, §5.3), and is sent as `null` if it fails.
+- **What it is never sent.** Body (text or base64), purpose, state key (for a finding, its incident name), lens,
+  intensity, flags, hop, lineage, body reference, key ids, idems, the frame's hash and size, `reasons`,
+  `versions`, `gap`, `principal`; from `hello`, the pid, bind address and versions; from `landing_state`, its
+  fields; from `health`, its counters, the unverified key table, dedup occupancy, beacon ages per key, the
+  quarantined keys and the record and snapshot counters; from `fatal`, its detail.
+- **`ref`.** An item is named by 16 hex digits of HMAC-SHA-256, under a key the daemon draws at start and never
+  sends, over its idem; a presence row likewise over its key id. A `ref` is stable for one daemon run, so a
+  `retract` names the item it withdraws, and it is not a key id. A new run has new refs, and a reader rejoins with
+  a fresh snapshot anyway.
+- **Refused records.** A record type with no projection, or a record the projection cannot read, is written to no
+  metadata connection: every metadata connection is closed (`closed_projection_error`) and nothing of the record
+  is sent or logged. Full connections are not affected. A failed projection inside a join snapshot closes that
+  connection only, as any error at the cut does.
+- **The request.** A metadata connection asks for its snapshot with the same line as a binding,
+  `{"op":"join_snapshot","v":"canticle-receptor-record/1"}`.
+
+What this does not bound: the daemon itself holds and verifies the whole record; the full socket is unchanged; and
+any process with an allowed uid can still connect to the full socket. The metadata socket keeps payload out of a
+process that only connects to it, such as `canticle tap --metadata-only`. It does not stop a process of the same
+uid that chooses to read the full socket (a reader under its own uid, allowed on the metadata socket only, would
+need a socket directory of its own; not built). `canticle shape` still reads the full socket (it uses `tap`'s full
+view) and projects afterwards.
+
+This is a departure: RFC-0001 has no metadata socket, and §14.18 (record v1, the binding socket) is unchanged by it.
+Making it normative would be an amendment.
+
 ### Hearing through the daemon: `canticle tap` (#96)
 
 ```sh
@@ -773,17 +829,26 @@ stream as a binding must (*Joining a run*), and prints:
 carries `untrusted: true`, the §14.13 notice and `sig` (from the record's admission). `--unsafe-raw` (with
 `--json` only) prints the daemon's records as received, for debugging; never hand that output to a session.
 
-`--metadata-only` (with `--json` only, never with `--unsafe-raw`) prints each item as its identity,
-timing, admission and signature verdict, built field by field: station and stream names, `class`, `scope`,
-`epoch`, `seq`, `stream_id`, `kind`, the issued, expiry, heard and local-expiry times, `admission`,
-`disposition`, `dedup`, `sig`, and `eligible` with `ineligible` (`signature`, `not_surfaced` or `carried`, the
-first that applies). No body, purpose, state key, lens, lineage, body reference or key id is printed, so no
-payload bytes leave the tap; presence is the station's name and state. It is for a watcher that must read that
-something was heard, never what (an absence watcher, temporal-thornfield-frond#70). Metadata-only is never
-unverified: the host daemon verifies the full signed frame before the record reaches the connection (§14.1),
-`sig` is `valid` only when the admission is `verified`, and anything else is `eligible: false`,
-`ineligible: signature`. The tap process still receives the record whole over the socket; only what it prints
-is narrowed.
+`--metadata-only` (with `--json` only, never with `--unsafe-raw`) connects to the daemon's
+[metadata socket](#the-metadata-only-socket-201-not-in-the-rfc) (`--metadata-socket`, default
+`daemon.metadata.sock` beside `--socket`) and never to the full one, so the tap process is sent no body, purpose,
+state key, lens, lineage, body reference, key id or idem. If there is no metadata socket (a daemon older than #201,
+or one started with `--no-metadata-socket`) it exits 1 with `no_metadata_socket` and does not fall back to the full
+socket. It refuses any line that is not a metadata record, and a `hello` that does not say `metadata_only`, as a
+malformed stream (exit 2).
+
+It prints each item as `ref`, station and stream names, `class`, `scope`, `epoch`, `seq`, `stream_id`, `kind`, the
+issued, expiry, heard, local-expiry and offset times, `admission`, `disposition`, `dedup`, `sig`, and `eligible` with
+`ineligible` (`signature`, `not_surfaced` or `carried`, the first that applies); presence is the station's name and
+state. Followed changes are built field by field too: an item, `withdrawn` as `ref`, `reason`, station and stream,
+`presence`, `health` as `state` and `reasons`, `records_lost`, and `bye` or `fatal` with its reason. It is for a
+watcher that must read that something was heard, never what (an absence watcher, temporal-thornfield-frond#70).
+Metadata-only is never unverified: the host daemon verifies the full signed frame before it projects the record
+(§14.1), `sig` is `valid` only when the admission is `verified`, and anything else is `eligible: false`,
+`ineligible: signature`.
+
+In every mode, an error about a malformed record names what is wrong with its shape (a type outside the closed list
+reads *unknown*) and never quotes the record.
 
 With `--follow` it then prints new items, `[canticle:withdrawn]` (pluck, supersession, expiry), presence and
 health changes, `[canticle:records-lost]` on a live gap, and `[canticle:ended]` when the daemon says `bye` or `fatal` or the connection closes. A
@@ -798,7 +863,8 @@ one-shot `tap` prints its summary right after the join snapshot, before any gap 
 
 It binds no port, writes no state, publishes nothing and wakes nothing. Each connection is its own cursor in
 the daemon, so a tap cannot advance or disturb another binding's view; the daemon's `SO_PEERCRED` check
-decides who may connect. Exit status: 0 ok; 1 no socket, refused or timed out; 2 a malformed stream; with
+decides who may connect. Exit status: 0 ok; 1 no socket (or, with `--metadata-only`, no metadata socket), refused or
+timed out; 2 a malformed stream; with
 `--follow`, 3 when the connection closed without `bye`, 4 after `fatal`.
 
 ## Tests
@@ -901,14 +967,30 @@ CI (`.github/workflows/tests.yml`, job `station-tests`) runs the same suite from
   - the landing: the banner outside the wrapper, the payload defanged, `sig` from the admission, `--json`
     defanged and marked untrusted unless `--unsafe-raw`;
   - `--metadata-only`: identity, timing, admission and the verdict only, a verified item eligible and any other
-    admission `ineligible: signature`, one-shot and followed, through the daemon too, with no body, purpose,
-    state key, lineage, body reference or key id in the output; refused without `--json` or with `--unsafe-raw`;
+    admission `ineligible: signature`, one-shot and followed (withdrawn and health built field by field), through
+    the daemon too; a metadata view refuses record v1 and a hello without `metadata_only`; refused without
+    `--json` or with `--unsafe-raw`; with `canticle daemon` and `canticle tap` processes, the default metadata
+    socket read with no payload in the output, removed on a clean stop, and a daemon started with
+    `--no-metadata-socket` refused (`no_metadata_socket`) while a full tap still reads it;
   - against the daemon in-process: live items, a plucked item not shown, two taps beside another binding
     without disturbing it, a refused uid, no daemon, and `--follow` ending on `bye` with 0 and on `fatal` with 4;
   - pilot round 2b's two losses, with a `canticle daemon` process and a `canticle tap --follow` process: TERM
     sends `bye`, removes the socket, and the tap prints its bye line and exits 0; KILL leaves the socket, which
     refuses a connection, and the tap prints its without-bye line and exits 3. The next daemon takes the socket
     back with a new `run` and surfaces a still-live item once, as `resurfaced`, with its signed expiry.
+- `test_metadata_boundary.py` covers the [metadata-only socket](#the-metadata-only-socket-201-not-in-the-rfc)
+  (#201) by what crosses it, with a payload marker in the body, purpose, state key and body reference of surfaced,
+  keyed and `ringbuffer_only` items:
+  - the raw bytes on a plain socket, bootstrap, snapshot and live (frame, retract, presence, health): every line
+    exactly the whitelist's fields (written out in the test, not imported), and no marker, key id, idem or health
+    detail;
+  - every byte any stream reader in the process is fed while `tap --json --metadata-only` runs, one-shot and
+    followed through an item, a pluck, a presence change and health: none of them either;
+  - a record the projection refuses: the metadata connection is closed with nothing of it written or logged, and
+    a full binding still gets it;
+  - a daemon with no metadata socket: the tap is refused (`no_metadata_socket`) and opens no connection to the
+    full socket;
+  - malformed-record errors, in both views: no text from the record.
 - `test_finding.py` covers findings sung live (§6.7, #112):
   - the finding body: the probe profile's worked examples byte for byte, severity words given only while
     open, bounded one-line text, strict decoding that ignores only unknown integer keys, and a finding

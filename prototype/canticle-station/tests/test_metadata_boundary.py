@@ -59,6 +59,11 @@ def metadata_path(d) -> str:
 
 
 class MetadataBoundaryCase(SnapshotCase):
+    def cfg(self, name="d", **kw):
+        """The daemon as ``canticle daemon`` starts it: the metadata socket beside the full one."""
+        kw.setdefault("metadata_socket_path", os.path.join(self.dir, name, "run", "daemon.metadata.sock"))
+        return super().cfg(name, **kw)
+
     def kid(self, d) -> str:
         return next(iter(d.receptor.lst.manifest)).key_id.hex()
 
@@ -223,13 +228,14 @@ class TapProcessBoundaryTest(MetadataBoundaryCase):
         async def scenario(d, port):
             self.payload(d, self.station())
             accepted = d.counts["accepted"]
-            os.unlink(metadata_path(d))     # as a daemon that never served it
+            self.assertFalse(os.path.exists(metadata_path(d)))
             with mock.patch.object(asyncio.StreamReader, "feed_data", tee):
                 with self.assertRaises(TapError) as cm:
                     await tap(d.cfg.socket_path, TapView(), io.StringIO(), as_json=True, metadata=True, timeout_s=2)
+                await asyncio.sleep(0.3)    # let the daemon's loop accept anything that did connect, before counting
             return cm.exception, d.counts["accepted"] - accepted
 
-        (err, connects), _ = self.run_with(scenario)
+        (err, connects), _ = self.run_with(scenario, metadata_socket_path=None)   # a daemon that never serves it
         self.assertEqual((err.reason, err.code), ("no_metadata_socket", 1))
         self.assertIn("never falls back", err.detail)
         self.assertEqual(connects, 0, "no connection to the full socket")
