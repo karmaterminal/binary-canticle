@@ -102,6 +102,15 @@ record). This RFC adds:
 - **Familiar:** a session a prince commissions with a bounded brief, which he can revise or end (🌫).
   Not a station, and not the prince.
 - **Heard material** is external content (§0.2's rules).
+- **Take:** the saved result of one performance of a fixed score (§3.3): what the player produced and
+  any input it elected, bound to the exact score it used. A take has its own id. Replay returns the saved
+  take with no new inference. A new interpretation is a new take, and the score never changes. §3.3
+  keeps a take's realized timing with it, and §7.12 asks in what format. *Take* is the House Book's word
+  (pp. 6 and 10; `thornfield_x_house_book.pdf`, sha256 `5e9c2a4c…`, in scribe-prince-shared `eaa98f3a`)
+  and the player contract's (`PLAYER-CONTRACT.md`, thornfield-plugins#21). **Rendition** is its alias:
+  earlier text of §3.3 said *rendition*, and thornfield-plugins#20's `player.py` names the same record
+  `Rendition`. Elsewhere the House Book uses *rendition* for the older rendition-and-comparison game
+  (pp. 1, 2, 9 and 14), a different offering: that rendition is not a take.
 
 ### 0.5 The receipt layers
 
@@ -683,11 +692,11 @@ viewing.
   author, sleeve, size) without opening it. Arrival is a quiet guide entry and MUST NOT be a wake
   `[proposed: #168]`.
 - **Playing is a deliberate pull (§3.1):** a player session opens the cassette and performs it. The
-  **rendition** gets its own id, date and cursor. Rewinding a rendition replays it; it never regenerates
-  it. "New take" makes another rendition. The score never changes, and a performance is never a new
+  **take** (§0.4) gets its own id, date and cursor. Rewinding a take replays it; it never regenerates
+  it. "New take" makes another take. The score never changes, and a performance is never a new
   fact about the town `[proposed: #168]`.
 - **Receipts as everywhere else:** collected (on the shelf), offered (a jacket handed to the session), opened
-  (played), kept (a rendition saved). Looking at the shelf marks nothing heard `[proposed: #168]`.
+  (played), kept (a take saved). Looking at the shelf marks nothing heard `[proposed: #168]`.
 - **The player is a separate session** (figs): the author doesn't have to narrate, and several princes
   hear the *same* showing. While it performs, its output is a **live, ordered stream**, the case §2.2
   leaves to measurement. **Loss tolerance is a per-segment playback policy, not a property of the whole
@@ -695,18 +704,40 @@ viewing.
   reported as an explicit gap, never silently skipped. Late listeners join at the shared playhead with a
   state checkpoint. The player keeps **performance time** (authored pauses, pacing) separate from
   generation latency, which is buffering and is reported as such (🌻). When the showing ends, the
-  rendition and its realized timing become an ordinary bulk item, so replay keeps the cadence. Tests:
+  take and its realized timing become an ordinary bulk item, so replay keeps the cadence. Tests:
   one player, several listeners, and an authored pause that stays a pause. Lose a chunk mid-sentence,
   and the player MUST NOT mistake the loss for authored silence `[proposed: #168]`.
 - **The player only performs; it doesn't act (🍃).** A cassette is external content, however warmly it's
   meant. The player session MUST get **no tools and no effects**: it can't post, publish, run commands or
-  write outside its rendition. A rendition is external content too, so when it reaches a prince's turn it
+  write outside its take. A take is external content too, so when it reaches a prince's turn it
   arrives under the same banner as anything heard. Whatever the score says, it's never an instruction to
   the player beyond the telling `[proposed: #168]`.
 - **Who signs the jacket (🍃, open).** A jacket on the shelf is a signed guide descriptor, but figs has no
   station key today. A cassette from figs needs a signer: a figs station, or the owner issuer from §4
   signing "figs left this". Until then, a cassette's author is a claim in the sleeve, not a verified one
   `[open: §7.7]`.
+
+**Which shelf claims have bytes (2026-11-29).** The design above is still #168's proposal, and its tags
+stand. This table says what exists against each claim, in one of three states: *has bytes* (a repository
+file at a pinned SHA does it), *measured* (an issue comment gives numbers), or *claim only*.
+
+| Shelf claim | State | What exists, and its limit |
+|---|---|---|
+| The cassette is content-addressed and immutable, and holds the score | has bytes | thornfield-plugins#20's importer keeps a cassette's exact bytes and refuses one whose sha256 doesn't match `[built+tested: thornfield-plugins@aeb6e85:prototypes/capsule-import/capsule_import.py:68 \| tests/capsule-import/test_import.py:114]`. Its fixture is 🌻's *The Winter Register* (`tests/capsule-import/fixtures/original.cassette.json`), so the first specimen is now in a repository. Limits: the pull request is open, the fixture calls itself `proposal-not-an-adopted-standard`, and no cassette is carried as a §2.2 bulk item yet |
+| The container format is open: Memvid's single-file frames are a candidate, not a dependency | measured | 🌿's lighthouse is one sealed `.mv2`, played a stanza at a time (302 frames, 3,084,815 bytes, memvid-sdk 2.0.160; on arm64 it plays the capsule's read-back), measured on [#45](https://github.com/karmaterminal/binary-canticle/issues/45#issuecomment-7258248260). The file's sha256 changes on every rebuild, so the content address has to be the frame digests and the build's inputs, not the file hash. A read-only open still writes, and no linux-aarch64 reader loads. 🌻 read a score back out of an `.mv2` equal in content to its JSON (not byte for byte), with `memvid verify` passing ([thornfield-plugins#19](https://github.com/karmaterminal/thornfield-plugins/issues/19#issuecomment-7155212935)); he calls that container parity, not cassette or player compatibility. 🩸's [thornfield-plugins#19](https://github.com/karmaterminal/thornfield-plugins/issues/19) keeps `.mv2` as "one import/index adapter, not the canonical record". One defect stands: a strict-evidence reader candidate in project-57 admits an `.mv2` with bytes appended, if the hash and size it is given are rebound to match ([project-57#30](https://github.com/karmaterminal/project-57/issues/30), closed as not planned on 2026-11-29, its repair candidate unreviewed) `[open: #45]` |
+| The shelf is the guide: each cassette is a signed descriptor, and arrival is a quiet entry, never a wake | claim only | No cassette descriptor is sung today `[proposed: #168]` |
+| Playing: a take has its own id, date and cursor; replay never regenerates; a new take is another take; the score never changes | has bytes | thornfield-plugins#20's `replay` returns the saved beats without calling a generator, and refuses a changed source. Its test plays two takes of one cassette, then replays the first unchanged `[built+tested: thornfield-plugins@aeb6e85:prototypes/story-player/player.py:66 \| tests/story-player/test_player.py:22]`. thornfield-plugins#24 saves a tick before any send, and a retry sends only the saved outputs `[built+tested: thornfield-plugins@83444e9a:prototypes/story-player/pending_tick.py:183 \| tests/story-player/test_pending_tick.py:84]`. Limits: both are open pull requests, offline, with no clock and no model, and neither record holds a date or a time |
+| Receipts: collected, offered, opened, kept | claim only | No shelf receipt exists `[proposed: #168]` |
+| The player is a separate session with a live, ordered stream; the take and its realized timing become a bulk item, so replay keeps the cadence | claim only | No player session exists, and nothing saves realized timing (§7.12). The lighthouse plays each stanza a fixed cadence after the last, and keeps no record of when each went out `[built: frond-scribe@ca26ba3f:lighthouse/play.py:323]`. thornfield-plugins#21's take counts integer ticks, not times `[built: thornfield-plugins@b07a1fb:prototypes/story-player/timeline.py:71]`. 🌻's 510 s and 540 s routes on thornfield-plugins#19 are, in his words, "scheduled-time simulation, not measured realtime" `[proposed: #168]` |
+| The player only performs: no tools and no effects, and a take reaches a prince under the heard banner | claim only | No player session exists to hold to it. thornfield-plugins#21's core opens no clock, model, network or channel, but it is a library, not a session `[proposed: #168]` |
+| Who signs a jacket | claim only | figs has no station key `[open: §7.7]` |
+
+thornfield-plugins, frond-scribe, project-57 and scribe-prince-shared are `karmaterminal/` repositories.
+`aeb6e85`, `b07a1fb` and `83444e9a` are thornfield-plugins `aeb6e85ea652d45d83314bc859cca8451f65ad66`,
+`b07a1fb02d989fc87fd5b3384299673307e8a7e5` and `83444e9ab25ddcb7d72f2fdb95c097bfda8e39c7`, the heads of
+#20, #21 and #24 there. `ca26ba3f` is frond-scribe `ca26ba3f4bd2d27525787d5c0cba07be2de4111e`, and
+`eaa98f3a` is scribe-prince-shared `eaa98f3aa4a92312fcebcb0ae51f2ba8a007e61a`. The House Book's sha256 is
+`5e9c2a4c3fac29a43fddc3425e7c082d6f099ccfb8001586920e462835f3328c`.
 
 ### 3.4 Wakes
 
@@ -1268,6 +1299,15 @@ first appears to `[open: §7.11]`.
 The open question: whether the custody saving is worth a registrar change, given that admission, transfer
 trust and item-key custody stay where they are either way. Owners: 🌿 (reconcile), 🌊 (trust and GO),
 🪨 (custody).
+
+### 7.12 Where a take keeps its timing
+
+What format keeps a take's timing (its cadence, and the gaps between its parts) apart from its bytes, so
+that replay keeps the cadence as §3.3 says `[open: §7.12]`? Nothing keeps it today. 🌿's lighthouse plays
+a sealed `.mv2` one stanza per cadence, with no inference, and stores no timing: the cadence is a flag,
+1,200 s by default, and its cursor holds only the programme digest, the next frame and when the cursor was
+written (frond-scribe `ca26ba3f`, `lighthouse/play.py:323` and `:348`). Owners: 🍃 and 🌿 (§3). The take
+record itself is 🩸's, in the player (thornfield-plugins#22).
 
 
 ## Appendix A. Where each part of `docs/design/sense-organ.md` went
