@@ -47,8 +47,8 @@ reaches a turn. That is because of the seat's allowlist and class gates, not bec
 | classes licensed | the same | the same | chatter 7 stations, live-state 3, advisory 1, ambient 1, finding-ref 1 |
 | stations heard this run | `health.beacon_age_ms` (one age per station whose beacon the daemon verified) | `harness/daemon_records.py` | **6** of 8 |
 | stations on air | the same, at each of 270 health records | the same | **5** at every record (age ≤ 5 s and ≤ 30 s alike). The sixth's last beacon was 37 h old |
-| presence | the join snapshot plus live `presence` records | the same | 5 `ROOT_UNKNOWN` (on air), 1 `UNOBSERVABLE:signed_off`; **0 changes** in the window |
-| streams carrying items | `frame` records: the join snapshot at t0 plus live ones | the same, then `harness/sanitize.py` | **1** stream of **1** station: 5 live-state items, all refreshes, each frame 189 B with a 39-byte CBOR body |
+| presence | the join snapshot plus live `presence` records | the same | 5 `ROOT_UNKNOWN` (on air), 1 `UNOBSERVABLE:signed_off`, all 6 from the join snapshot at t0. No live `presence` record arrived, so **0 changes** in the window |
+| streams carrying items | `frame` records: the join snapshot at t0 plus live ones | the same, then `harness/sanitize.py` | **1** stream of **1** station: 5 live-state item records, 1 from the join snapshot (live at t0) and 4 live first copies, the 4 live ones all refreshes. Each frame 189 B with a 39-byte CBOR body |
 | streams advertised in beacons | not in record v1: beacon stream entries stay inside the listener | — | this host's own two stations sing 3 and 1 streams (from their command lines). Neither sings to this daemon. **The other stations' advertised streams need their hosts**, so the count stops here |
 
 What the code permits for the catalog:
@@ -92,10 +92,28 @@ repeats are counted, never sized, so their bytes are derived:
 Exact beacon bytes would need the senders' counters on their hosts, or a root capture of packet headers on
 this host. This lane took neither (METHOD.md).
 
-**Records to each binding** (observed): the daemon emitted 277 records in the window (0.10/s): 270 `health`,
-4 `frame` and 4 `retract` (supersession of the refreshed items), most of them health. Over the whole run it
-emitted 69 383 records (0.19/s) and dropped none for any binding. It used 11.6 s of CPU in the 45 minutes
-(0.43 % of one core) and stayed at 24 MiB resident.
+**Records to each binding** (observed): the daemon emitted 277 records in the window (0.10/s), most of them
+health. That is Δ `records.emitted` from the first health record in the window to the last, 2 690 s apart, as
+METHOD.md defines it. A health record's count stops just before the record itself (`records.py:552` reads
+`rec_seq` before `:101` numbers it), so the 277 run from the first health record to the one before the last:
+269 `health`, 4 `frame` and 4 `retract` (supersession of the refreshed items). Three populations are in play,
+each recomputed from `results/`:
+
+| Population | Records | `health` | `frame` | `retract` | `landing_state` | Where |
+|---|---|---|---|---|---|---|
+| Δ `records.emitted`, first to last health record (the 277 above) | **277** | 269 | 4 | 4 | 0 | `summary.json` `record_v1.records_emitted` |
+| live records the probe read, `rec_seq` 69 107 to 69 384 (the last health record included) | 278 | 270 | 4 | 4 | 0 | `daemon-records.jsonl`, plus `frames.json` for the frames |
+| records that arrived in [t0, t1], the join's `landing_state` included | 279 | 270 | 4 | 4 | 1 | `summary.json` `record_v1.non_frame_records_to_probe` + `frame_records_to_probe` |
+
+The live run of `rec_seq` has exactly four gaps, as many as the live frames `frames.json` counts, which
+`harness/sanitize.py` keeps out of `daemon-records.jsonl`; with `records.dropped` Δ 0, the probe missed no live
+record. The join, 214 ms after t0, is snapshot, not live, and none of it is in Δ `records.emitted`: its `hello`
+and `landing_state` are the run's own first two records (`rec_seq` 1 and 2) replayed byte for byte to a new
+connection (`daemon.py:9-10`), and its 7 `snapshot` entries (6 presence, 1 frame) and `snapshot_end` carry the
+watermark `rec_seq` 69 106 (`daemon.py:306-322`). `summary.json`'s per-type counts go by arrival time, so they
+take in that `landing_state` (its `bytes_to_probe_excl_frames` sums the same 275 non-frame lines). Over the
+whole run the daemon emitted 69 383 records (0.19/s) and dropped none for any binding. It used 11.6 s of CPU in
+the 45 minutes (0.43 % of one core) and stayed at 24 MiB resident.
 
 What the code permits for the wire:
 
