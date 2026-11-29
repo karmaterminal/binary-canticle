@@ -2,7 +2,8 @@
 """Check RFC-0002's claim tags (stdlib only).
 
 Every unit of Markdown that contains a BCP 14 key word in capitals (MUST, MUST NOT, SHOULD,
-SHOULD NOT, SHALL, REQUIRED) has to carry a status tag in the same unit. A unit is one list item
+SHOULD NOT, SHALL, SHALL NOT, REQUIRED, RECOMMENDED, NOT RECOMMENDED, MAY, OPTIONAL) has to carry a
+status tag in the same unit. A unit is one list item
 with its continuation lines, one paragraph, one table row or one heading. Fenced code is skipped,
 and so is text between `<!-- claim-check: off -->` and `<!-- claim-check: on -->` (the excluded
 lines are counted and printed, so nothing is skipped silently).
@@ -35,7 +36,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-KEYWORD = re.compile(r"\b(MUST|SHOULD|SHALL|REQUIRED)\b")
+KEYWORD = re.compile(r"\b(MUST|SHOULD|SHALL|REQUIRED|RECOMMENDED|MAY|OPTIONAL)\b")
 TAG = re.compile(r"\[(built\+tested|built|proposed|open):\s*([^\]]*)\]")
 TAG_START = re.compile(r"\[(built\+tested|built|proposed|open)\b")
 POINTER = re.compile(r"^(?P<repo>[A-Za-z0-9_.-]+)@(?P<sha>[0-9a-f]{7,40}):(?P<path>[^:\s|]+):(?P<line>\d+)$")
