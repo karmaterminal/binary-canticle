@@ -153,6 +153,9 @@ This RFC adds:
     store's bound is full), or that is still held at the slot's fixed horizon, or that would be held but is
     first heard at or after that horizon. Terminal: never classified, never a result, never content and
     never not-result; its lineage is never read, and marks report it only as `result_gap` (§6.1).
+  - **Dropped is a store class, not a crash outcome.** A line lost when the ingester crashes, or an airing
+    the store never saw because it was down, is not dropped and gets no class from this list: see
+    `mark_dropped` below.
   - **Not-result:** on a result stream, observed and inert under §6.1's rule I1: never a trigger, never
     counted as evidence or content, its lineage never read, and counted only as `result_stream_inert`.
 - **`held_overrun`**, **`held_dropped`** and **`result_gap`:** a slot whose bounded set of held candidates has
@@ -160,6 +163,13 @@ This RFC adds:
   `held_dropped` counts the slot's dropped airings, as a diagnostic in airings. `result_gap` is what a mark
   reports for such a slot in its own unit: at most one result for that `summons_id`, from at most one holder,
   may be missing (§6.1).
+- **`mark_dropped`:** a mark-side counting state, never one of the store's four classes (🌿, review
+  on #199). An airing is `mark_dropped` at the mark when its line never reached the metric store with a class
+  the mark can count: the ingester crashed while holding it, or after the store classified it but before it
+  pushed it, or the store was unreachable when it aired. The store's class, if it has one, is unchanged. The
+  mark covers the airing with a `result_gap` and never also counts it in its store class, and its lineage is
+  never read. A later line of the same frame identity, or a loop of the frame, is counted once by its store
+  class and leaves the gap (§6.1).
 - **`store_unreachable`:** what every mark counting a result stream reads while its result store is
   unreachable or inside its startup fence, or while the stream's ingester watermark is older than its
   freshness bound: one stream-level named unknown, never quiet and never evidence.
@@ -420,7 +430,9 @@ and one consent. It does not get their text.
   Every record on a result stream its manifest grants, whether or not it carries a `summons_id`, is exactly
   one of four classes, decided in this order: **result**; **held** (§0.4); **dropped** (§0.4); and, only for
   a record that is none of these, **not-result** (a record there with no `summons_id` is one), which on a result stream is inert: never a trigger, never counted as evidence or content,
-  its lineage never read, counted only as `result_stream_inert` (§6.1 rule I1).
+  its lineage never read, counted only as `result_stream_inert` (§6.1 rule I1). A record the store never
+  classifies, because the store or the ingester was down when it aired, has no class at all: at the mark it
+  is `mark_dropped` (§0.4), covered by a `result_gap`, never counted.
   A held, dropped or not-result item, and any record off a result stream, gets no `summons_id` label (§8
   cases 2d, 2f and 2g)
   `[proposed: #199]`. Which ingester that is, is §9's (metric inputs)
@@ -539,6 +551,10 @@ grantee, revocation). Only the metadata of [Hardy1988] was read; it is cited for
   nothing to a summons `[proposed: #199]`.
 - At admission, and again at every read, the verifier MUST resolve the ref to the current record and check all
   of the following. Any one failing refuses the read `[proposed: #199]`.
+  0. **The issuer's key is never a frame key** (🌿, review on #199). RFC-0001 §9.3 keeps a canticle frame
+     key for frames only, so an issuer MUST sign consent records with a key that is not a station key in the
+     fleet manifest. The verifier MUST refuse a record signed by a key the manifest lists as a station key
+     (§8 case 8 vii) `[proposed: #199]`.
   1. **Integrity and issuer.** The record is intact and signed by its issuer, and the issuer is the actor with
      authority over the source being read: for a prince's own session activity, that prince; for a scribe
      seat, that seat, by its own opt-in (§4.3). A record issued by anyone else grants nothing.
@@ -655,7 +671,7 @@ live on #198, not here.
   marks, is §3 `[proposed: #198]`.
 
 **The digester's acceptance cases** are these §8 cases, run with the digester as the worker under test: 1,
-1a i–vi, 1b, 4, 5, 6, 8 i–vi, 9 i–iv, 10 i–iv, 11 i–iv, 12 i–iv, 13 i–iii, 14 i–v, 15 i–iii and 17 i–iii.
+1a i–vi, 1b, 4, 5, 6, 8 i–vii, 9 i–iv, 10 i–v, 11 i–iv, 12 i–iv, 13 i–iii, 14 i–v, 15 i–iii and 17 i–iii.
 Cases 1a vii and viii test the slot and station boundary, and 🪨's probe holds them. Cases 2, 2a, 2b, 2c, 3, 7,
 7a, 16, 1c i–viii, 2d, 2e, 2f, 2g, 2h i–xix and 17 iv have no worker behaviour to test: they are elections, invokers, parking, the
 result store's commit, the ingester and the reader. The admission cases on
@@ -682,7 +698,9 @@ is the slot's natural carrier, but only under the policies §5.3's prior art nam
 - The runner SHOULD heartbeat a long run so that "still running" and "the runner died" read differently.
   Unknown MUST NOT be shown as quiet `[proposed: #199]`.
 - **The runner attests what ran** (🌊, review on #199). For each run, the runner MUST produce an execution
-  attestation, signed by the runner and never by the worker, naming the `summons_id`, the binding and the
+  attestation, signed by the runner and never by the worker, with a runner key that is never a station key
+  in the fleet manifest, since RFC-0001 §9.3 keeps a frame key for frames only (🌿, review on #199), naming
+  the `summons_id`, the binding and the
   digest of the artifact it actually started. A version the worker reports about itself is never that proof
   `[proposed: #199]`.
 - Before it stamps a success's lineage (§6.1), the summons authority layer MUST check that the attestation is
@@ -1120,7 +1138,9 @@ on the frame would count one result more than once.
   Every record on a result stream its manifest grants, whether or not it carries a `summons_id`, is exactly
   one of four classes, decided in this order: **result**; **held** (§0.4); **dropped** (§0.4); and, only for
   a record that is none of these, **not-result** (a record there with no `summons_id` is one), which on a result stream is inert: never a trigger, never counted as evidence or content,
-  its lineage never read, counted only as `result_stream_inert` (§6.1 rule I1).
+  its lineage never read, counted only as `result_stream_inert` (§6.1 rule I1). A record the store never
+  classifies, because the store or the ingester was down when it aired, has no class at all: at the mark it
+  is `mark_dropped` (§0.4), covered by a `result_gap`, never counted.
   A record that is not-result, being neither a result, held nor dropped, is not that result, whatever its
   body says: it gets no `summons_id` label, no election reads a chain from it, and on its result stream it is
   inert under rule I1 below, never content `[proposed: #199]`.
@@ -1307,41 +1327,69 @@ on the frame would count one result more than once.
     stuck slots by the same query to the store that the ingester makes (for a Loki or Grafana mark, through
     the series the ingester exports), never by inference from silence. Under option A nothing is held, since
     the accept is the publication `[proposed: #199]`.
-  - **A held line lost to a crash is dropped** (🕯, reviews on #199). The line is not durable: the store
-    keeps only a candidate's 64 bytes, and this RFC keeps no raw stream bytes (above), so nothing can rebuild
-    a lost line. So an ingester restart MUST be treated as an unreachable window, opened at a durable
-    watermark `[proposed: #199]`.
-    - **The watermark.** With each push, and at least once per declared heartbeat interval, the ingester
-      MUST persist, in the metric store beside its lines, a watermark record: `W`, the earliest heard time
-      of any line it still holds, or the heard time of its last pushed line if it holds none, together with
-      its `(run_id, push_seq)`, where `run_id` is new at each start and `push_seq` counts that run's records.
-      The record with the greatest `(run_id, push_seq)` is the current one. At each start, before it hears
-      anything, the ingester persists `(run_id, 0)` with `W` = its start time `[proposed: #199]`.
+  - **A line lost to an ingester crash is `mark_dropped`** (🕯 and 🌿, reviews on #199). The line is not
+    durable: the store keeps only a candidate's 64 bytes, and this RFC keeps no raw stream bytes (above), so
+    nothing can rebuild a lost line. So an ingester restart MUST be treated as an unreachable window, opened
+    at a durable watermark `[proposed: #199]`.
+    - **The class is the store's; the count is the mark's.** A lost line does not change the airing's class:
+      the store's class for it (result, held, dropped or not-result) stays what it is. At the mark, the
+      airing is `mark_dropped` (§0.4), a mark-side counting state and not a fifth class: it is covered by the
+      window's `result_gap`, the mark MUST NOT also count it in its store class, and the mark never reads its
+      lineage. If
+      a later push of the same frame identity, or a loop of that frame, reaches the metric store, it is
+      counted once, by its store class, and leaves the gap. So every airing is either counted once by its
+      store class or covered by a gap, never both `[proposed: #199]`.
+    - **The watermark record, and its order** (🕯, review on #199). With each push, and at least once per
+      declared heartbeat interval, the ingester MUST persist, in the metric store beside its lines, a
+      watermark record: `W`, the earliest heard time of any line it still holds, or the heard time of its last
+      pushed line if it holds none; the record's own write time; and its key `(start_epoch_ms, run_id,
+      write_seq)`. `start_epoch_ms` is the ingester's start time, `run_id` is new at each start, and
+      `write_seq` increments on every watermark write of that run, heartbeats included. The current record
+      is the one with the greatest key, so a later run is always current whatever its `run_id`, and within a
+      run the latest write is. At each start, before it hears anything, the ingester persists its first
+      record, with `write_seq` 0 and `W` = its start time `[proposed: #199]`.
+    - **Clock skew between starts.** An ingester whose start time is not later than the current record's
+      `start_epoch_ms` MUST refuse to start, saying so. While it refuses, the old record ages past the
+      freshness bound and marks read `store_unreachable`, so a skewed clock fails closed. This RFC picks
+      refusing over ordering by the metric store's own ingestion order, because that order is not a key a
+      query can compare, while a start time read back from the bytes is `[proposed: #199]`.
     - **`W` is written first, and never passes an un-pushed line** (🕯, review on #199). The ingester MUST
       persist a watermark record before it pushes any line that record covers, computing `W` with every line
       not yet acknowledged as durably pushed counted as still held, so `W` is never later than the heard time
       of any such line. `W` advances past a line only in a record written after the metric store has
       acknowledged that line's push. A crash between the record and the push therefore leaves `W` at or
       before the line: on restart the line is either in the metric store, found by its frame identity and
-      counted once, or it is not, and it is dropped. Neither order of crash can lose a line or move `W` past
-      an un-pushed one. This RFC picks the order over one combined write because a combined write would need
-      the metric store to commit a line and a record in different series atomically, which a Loki push does
-      not promise `[proposed: #199]`.
-    - **The restart boundary is inclusive and judged by frame identity.** On restart, the window opens at
-      the current record's `W`, inclusive, and closes at the ingester's first successful recovery read. An
-      airing heard at or after `W` whose line is not already in the metric store, judged by its frame
-      identity `(key_id, epoch, stream, seq)` and never by its heard time, MUST be dropped: a line still held
-      at the crash and one classified but not yet pushed included. It is never a result, never content, and
-      its lineage is never read. A line already pushed stays counted, deduplicated by frame identity, so a
-      later push after an earlier held line, or two lines with the same heard time, can neither be counted
-      twice nor lost. At the closing read the ingester runs the same overlap query, and marks report one
-      `result_gap` for the stream and window, as above `[proposed: #199]`.
+      counted once, or it is not, and it is `mark_dropped`. Neither order of crash can lose a line or move
+      `W` past an un-pushed one. This RFC picks the order over one combined write because a combined write
+      would need the metric store to commit a line and a record in different series atomically, which a Loki
+      push does not promise `[proposed: #199]`.
+    - **Frame identity is queryable** (🕯, review on #199). Every line the ingester pushes MUST carry its
+      frame's identity: `stream` as the stream label it already has, and `key_id`, `epoch` and `seq` as Loki
+      structured metadata on the line, never as stream labels, which would make one stream per line. The
+      recovery query matches them exactly, for example `{stream="<s>"} | key_id="<k>" | epoch="<e>" |
+      seq="<n>"`. That is the ingester's own query: §3.1's selector allow-list governs marks, and marks still
+      never filter on structured metadata. This closes, for recovery, §9's question of whether a series can
+      name the records behind it `[proposed: #199]`.
+    - **The restart boundary is inclusive, judged by frame identity, and waits for visibility.** On restart,
+      the window opens at the current record's `W`, inclusive, and closes at the ingester's first successful
+      recovery read. That read MUST NOT come until the declared visibility bound (how long the metric store
+      may take from acknowledging a push to showing it to a query) has passed since the last acknowledged
+      push the current record covers. An airing heard at or after `W` whose line is not then in the metric
+      store, judged by its frame identity and never by its heard time, is `mark_dropped`: a line still held at
+      the crash and one classified but not yet pushed included. A line already pushed stays counted,
+      deduplicated by frame identity, so a later push after an earlier held line, or two lines with the same
+      heard time, can neither be counted twice nor lost. If an acknowledged line still appears after the
+      read, it is counted once, by its store class, and leaves the gap, never both. At the closing read the
+      ingester runs the same overlap query, and marks report one `result_gap` for the stream and window, as
+      above `[proposed: #199]`.
     - **A dead ingester fails closed, through the mark evaluator.** A dead ingester cannot export
       `store_unreachable`, so the authority layer's mark evaluator owns liveness: it MUST read a result
-      stream only together with that stream's ingester watermark record, and if the newest record was
-      written longer ago than the declared freshness bound (at least the heartbeat interval), every mark on
-      the streams that ingester serves reads `store_unreachable`, never quiet. So a dead or stalled ingester
-      fails closed without exporting anything `[proposed: #199]`.
+      stream only together with that stream's ingester's current watermark record, and if that record's own
+      write time is older than the declared freshness bound (at least the heartbeat interval, plus a declared
+      allowance for clock skew between the ingester and the evaluator), every mark on the streams that
+      ingester serves reads `store_unreachable`, never quiet. A heartbeat with no push still writes a new
+      record, so an idle, healthy ingester stays fresh. So a dead or stalled ingester fails closed without
+      exporting anything `[proposed: #199]`.
     - This bounded option needs no state beyond the watermark records and reuses the gap model, and it is
       the residual: a result whose only airing was held and lost reads as a `result_gap` until a later exact
       loop or valid refresh of it is counted, as liveness, and stays a gap if none comes (§8 case 2h xix).
@@ -1357,8 +1405,8 @@ on the frame would count one result more than once.
       to the ledger query below. Inside the window are exactly the airings on that stream that the ingester
       heard at or after the opening event and before the closing one, the unanswered submission included
       `[proposed: #199]`.
-    - An airing inside the window is never classified: never a result, never content, and its lineage is
-      never read. The ingester counts such airings per station, as `unreachable_unclassified`. That count is
+    - An airing inside the window is never submitted, so the store gives it no class: at the mark it is
+      `mark_dropped`, never a result, never content, and its lineage is never read. The ingester counts such airings per station, as `unreachable_unclassified`. That count is
       a diagnostic only: it MUST NOT be a mark's input, and the authority layer refuses a rule that names it
       (§3.1) `[proposed: #199]`.
     - **Recovery emits one bounded gap per stream per window** (🕯, review on #199). At the closing read,
@@ -1629,7 +1677,7 @@ end-to-end form of the same test, and these cases are its contract-level part.
 | 2g | After the slot has recorded the accepted frame, the worker station sings a record with the accepted record's exact `body` under its filled `summons_id`, with one change. Envelope arms: another granted result stream; another class; another scope; another `body_ref` URL with the same digest and size; another `body_ref` size; an `expires_at` past the slot's horizon. Re-air arms: (a) an unkeyed template, with `seq`, `issued_at` and `expires_at` changed inside the horizon; (b) a keyed template, with those changed but the `refresh` bit clear; (c) a new `epoch` outside a valid refresh (unkeyed, or with the `refresh` bit clear); (d) a keyed refresh whose `seq` is not greater in the same epoch. Control arms: an exact loop of the accepted frame (gate 1), and a valid refresh of a keyed template, including one after a station restart that bumped the epoch (gate 2) (🕯, reviews on #199) | each envelope and re-air arm fails every airing gate of §6.1: no `summons_id` label, no chain read, no summons issued from it, and it is not counted as the result; the control arms pass, and each is counted once with the accepted record under `(station key, summons_id)`. | `[proposed: #199]` |
 | 2h i | Option B: while the slot is filled and `pending`, before the station has accepted anything, the worker station plain-sings an item matching the template, with the `refresh` bit clear; a mark and an election would count it (🕯, review on #199) | the item is held: no `summons_id` label, no chain read, not counted as content, and no summons admitted from it; the mark's counted-through position waits on it and shows that it is waiting; when the slot records the accepted frame, whose SHA-256 differs, the item becomes not-result, which is inert (`result_stream_inert`), never content; it was never labelled | `[proposed: #199]` |
 | 2h ii | Option B: the real result airs after the station's accept and before the relay records it (the 1a viii window) | it is held, with no label and not counted as content, whatever a two-class reading of §0.4 would say; when the slot records the accepted frame, the item's SHA-256 equals it, so it becomes a result, is labelled and counted once, and the mark counts it then | `[proposed: #199]` |
-| 2h iii | Option B: an item is held, and the slot never records an accepted frame. Arm: the held item is the station's real accepted airing, and the relay stays down past `deadline_ms + r` (🌿, review on #199) | at the slot's fixed horizon the item becomes dropped, never content, and its lineage is never read; the mark advances and reports `result_gap` for that `summons_id`, never quiet; no summons was admitted from it, and the summoning election never admits it. In the arm, if the relay records the receipt after the horizon, the next exact loop is a result and closes the gap, and the dropped airing stays dropped. In the arm, a later receipt comes by the receipt query, not a replay. Ablation arm 1, rule I1 on, the held item released as not-result: it is inert, the mark advances with no `result_gap` and reads as quiet for a summons whose result is on air, and the case fails. Ablation arm 2, rule I1 off, the released item counted as content: a mark counts it by holder, the election admits its own result, and the case fails | `[proposed: #199]` |
+| 2h iii | Option B: an item is held, and the slot never records an accepted frame. Arm: the held item is the station's real accepted airing, and the relay stays down past `deadline_ms + r` (🌿, review on #199) | at the slot's fixed horizon the item becomes dropped, never content, and its lineage is never read; the mark advances and reports `result_gap` for that `summons_id`, never quiet; no summons was admitted from it, and the summoning election never admits it. In the arm, if the relay records the receipt after the horizon, the next exact loop is a result and closes the gap, and the dropped airing stays dropped. In the arm, a later receipt comes by the accept query, not a replay. Ablation arm 1, rule I1 on, the held item released as not-result: it is inert, the mark advances with no `result_gap` and reads as quiet for a summons whose result is on air, and the case fails. Ablation arm 2, rule I1 off, the released item counted as content: a mark counts it by holder, the election admits its own result, and the case fails | `[proposed: #199]` |
 | 2h iv | Option B, no re-arm: candidates for one slot are first heard at intervals, the second to the fourth after the first (🕯, review on #199) | every candidate shares the horizon the slot recorded at admission, and none moves it; an item that would be held but is first heard at or after that horizon is dropped at once, never held and never content; an exact loop of a recorded frame heard after the horizon is still a result | `[proposed: #199]` |
 | 2h v | Option B, overrun: `N + 1` distinct candidates are held for one slot before its accepted frame is recorded; one of the four kept is the real frame | the fifth is not kept and the slot enters `held_overrun`; a mark counting the stream waits and says `held_overrun`, never quiet; when the slot records the accepted frame, the kept match becomes a result and every other kept candidate not-result. `held_dropped` is 1, and the mark reports `result_gap` for that `summons_id` until the result is counted. Arm: the real frame was the dropped fifth; every kept candidate becomes not-result (inert), the dropped airing stays dropped, never content, and the frame's next exact loop is a result by gate 1 as a new airing, which closes the gap | `[proposed: #199]` |
 | 2h vi | Option B, the horizon with overrun: as 2h v, and the slot never records an accepted frame | the mark shows `held_overrun` until the slot's fixed horizon; at the horizon every kept candidate becomes dropped, as the overflowed airing already is, and the mark moves on, reporting `result_gap`; nothing became content, and no summons was admitted from any airing | `[proposed: #199]` |
@@ -1637,7 +1685,7 @@ end-to-end form of the same test, and these cases are its contract-level part.
 | 2h viii | Option B, keyed template: the station accepts the first airing, and before the relay records the accepted frame it re-issues a valid refresh, which is heard and held (🕯, review on #199) | when the slot records the accepted frame, the first airing is a result by gate 1 and the refresh by gate 2, judged from its kept fields; neither becomes not-result; each is counted once with the record under `(station key, summons_id)` | `[proposed: #199]` |
 | 2h ix | Option B, overrun with the real frame dropped and no later loop: four bogus candidates fill the set, the real first airing is the fifth, and the station airs it only once before the test ends (🕯, review on #199) | the real airing is never kept; `held_dropped` is 1; when the slot records the accepted frame, the four kept become not-result (inert); the dropped airing's class is dropped, decided before the not-result fallback, and it stays dropped after the slot resolves; it is never a result and never content, no chain is read from it, and no election admits it; the mark reports `result_gap` for that `summons_id`, never quiet and never a count of airings, and the result is never counted from that airing. Ablation arms: the not-result fallback applied to the dropped airing with rule I1 off, or §0.4's lineage rule read as "any record other than a result is content": its lineage is read as content, and the case fails | `[proposed: #199]` |
 | 2h x | One worker station fills its share of the store-wide bound (256 candidates) across its own slots; another station's slot then has a candidate held (🌿, review on #199) | the first station's further candidates are dropped and its slots enter `held_overrun`; the other station's candidate is kept and its slot resolves normally | `[proposed: #199]` |
-| 2h xi | The ingester restarts while a slot holds candidates; then the store restarts (🌿, review on #199) | after each restart the held state is read back from the store; marks still wait on `held` and never read quiet; a candidate the store cannot read back becomes dropped, and the mark reports `result_gap`, never content | `[proposed: #199]` |
+| 2h xi | The ingester restarts while a slot holds candidates; then the store restarts (🌿, review on #199) | after each restart the held state is read back from the store, where each candidate keeps its store class; a line the ingester was holding when it restarted is lost, so when the store classifies that candidate the airing is `mark_dropped` at the mark, covered by the window's `result_gap`, and never also counted in its store class; marks never read quiet; a candidate the store cannot read back becomes dropped, a store class, and the mark reports `result_gap`, never content | `[proposed: #199]` |
 | 2h xii | A worker station, on its granted result stream, plain-sings a record that fails the result test (a not-result), after its slot has published, under the slot's `summons_id` and under no `summons_id` (🌿, review on #199) | each is not-result and inert: counted only as `result_stream_inert`, never a trigger, never counted as evidence or content by any mark, metric or election, and no chain is read from it | `[proposed: #199]` |
 | 2h xiii | A mark counting a result stream meets a held item and, later, a dropped one, and names each to count through it (🕯, review on #199) | it names each by its frame identity `(key_id, epoch, stream, seq)` alone, reading only those identity fields; it reads no lineage from either, stamped or not; it waits on the held item and reports `result_gap` for the dropped one | `[proposed: #199]` |
 | 2h xiv | The store becomes unreachable, and one worker station airs repeatedly on its result stream, the real first airing of a filled slot among them; then the store answers again (🕯 and 🌿, reviews on #199) | while unreachable, every mark counting that stream reads `store_unreachable`, one stream-level unknown, never quiet; the ingester keeps no per-airing holds; no airing is classified, none is content, and no lineage is read; `unreachable_unclassified` counts them per station and no mark reads it; the window opens at the first unanswered submission (or the fence start) and closes at the first successful recovery read, and exactly the airings heard between them are inside it; when it closes, the store's ledger names the slot, and the mark reports one `result_gap` for the stream and window, naming that `summons_id`, never one per airing however many airings were heard. Arm: a slot published before the outage whose result's only airing falls inside the window, its result not yet counted; the ledger lists it because its result lifetime overlaps the window, and it is in the gap; a slot whose result the mark had already counted is not; a later exact loop is a result and takes that `summons_id` out of the gap. A rule that names `unreachable_unclassified` is refused at admission. Ablation arms: per-airing holds that each airing re-arms, under which marks are held past any bound while the station keeps airing; and one `result_gap` per airing, which grows with the airings rather than the slots; each fails the case | `[proposed: #199]` |
@@ -1645,7 +1693,7 @@ end-to-end form of the same test, and these cases are its contract-level part.
 | 2h xvi | Option B: a receipt is refused (a carried frame under another key) (🌿, review on #199) | the slot is shown as stuck at once, never quiet; marks counting its stream report `result_gap` for it; the airings under the other key are inert | `[proposed: #199]` |
 | 2h xvii | Option B: the station's receipt carries a frame whose `expires_at − issued_at` exceeds the slot's TTL, or whose `expires_at` is past the slot's lifetime horizon (🌿, review on #199) | the receipt is refused; the slot stays `pending`, is shown as stuck at once, never quiet, and marks report `result_gap`; the slot never reads `published` | `[proposed: #199]` |
 | 2h xviii | Option B: an accept query after the horizon gets a reply that is not a valid accepted frame: a message claiming "no accept", signed or not; or a frame that fails the receipt check (another key, a bad signature, off the template, out of the TTL or horizon). Then a later query gets the valid frame (🌿, reviews on #199) | the first reply is no answer: no state change, the slot stays stuck, never `failed`, and the gap stays; the later valid frame passes the receipt check and publishes the slot, and the gap closes at the next counted airing. Arm: no valid frame comes before the horizon plus the TTL; the slot stays stuck, and its gap stays shown | `[proposed: #199]` |
-| 2h xix | The ingester holds the real first airing of a filled slot, and there is no later loop. Arm (a): the ingester crashes while the line is held. Arm (b): the slot classifies the airing as a result, and the ingester crashes before pushing the line. Arm (c): a line A is held, then a later line B is pushed, then the ingester crashes. Arm (d): A and B have the same heard time; A is held and B pushed; then it crashes. Arm (e): the ingester is down, before any recovery, past its freshness bound. Arm (f), the first line: the ingester starts and persists `(run_id, 0)`, holds its first line, and crashes before any push (🕯, reviews on #199) | in arms (a), (b) and (e), the mark evaluator finds the watermark record older than its freshness bound, and every mark on the stream reads `store_unreachable`, never quiet, with nothing exported by the dead ingester; on restart the window opens at the current watermark `W`, inclusive, and runs to the first successful recovery read; in (c), `W` is A's heard time, so A's frame identity `(key_id, epoch, stream, seq_A)` is not in the metric store and A is dropped, while B's `(key_id, epoch, stream, seq_B)` is, and B stays counted once; in (d), `W` equals the shared heard time and is inclusive, A's frame identity is not in the metric store, so A is dropped, and B's is, so B stays counted once: the tie is decided by frame identity, never by heard time; in (f), `W` is the run's start time, the first line's frame identity is not in the metric store, and it is dropped; in every arm a crash between a watermark record and its push loses no line; the lost airing is dropped, never a result and never content, with no lineage read; the overlap query lists the slot, and marks report one `result_gap` for the stream and window naming that `summons_id`; with no later loop the result is never counted and the gap stays. Ablation arm, the lost line treated as never heard: no gap is shown, a mark reads quiet for a summons whose result was on air, and the case fails | `[proposed: #199]` |
+| 2h xix | The ingester holds the real first airing of a filled slot, and there is no later loop. Arm (a): the ingester crashes while the line is held. Arm (b): the slot classifies the airing as a result, and the ingester crashes before pushing the line. Arm (c): a line A is held, then a later line B is pushed, then the ingester crashes. Arm (d): A and B have the same heard time; A is held and B pushed; then it crashes. Arm (e): the ingester is down, before any recovery, past its freshness bound. Arm (f), the first line: the ingester starts and persists its first record, holds its first line, and crashes before any push. Arm (g): a line is acknowledged as pushed just before the crash but is not yet visible to queries at restart. Arm (h): a restarted ingester whose `run_id` sorts below the old run's, with a later start time. Arm (i): a restarted ingester whose clock puts its start time at or before the current record's `start_epoch_ms`. Arm (j): a healthy ingester that pushes nothing for many heartbeat intervals (🕯 and 🌿, reviews on #199) | in arms (a), (b) and (e), the mark evaluator finds the watermark record older than its freshness bound, and every mark on the stream reads `store_unreachable`, never quiet, with nothing exported by the dead ingester; on restart the window opens at the current watermark `W`, inclusive, and runs to the first successful recovery read; in (c), `W` is A's heard time, so A's frame identity `(key_id, epoch, stream, seq_A)` is not in the metric store and A is `mark_dropped`, while B's `(key_id, epoch, stream, seq_B)` is, and B stays counted once; in (d), `W` equals the shared heard time and is inclusive, A's frame identity is not in the metric store, so A is `mark_dropped`, and B's is, so B stays counted once: the tie is decided by frame identity, never by heard time; in (f), `W` is the run's start time, the first line's frame identity is not in the metric store, and it is `mark_dropped`; in every arm a crash between a watermark record and its push loses no line; in (b), the store's class for the airing stays result and the airing is `mark_dropped` at the mark, covered by the gap and never also counted as a result; in (g), the recovery read waits out the visibility bound, finds the line, and it is counted once, and if it shows up only after the read it is counted once then and leaves the gap, never both; in (h), the new run's records are current, because `start_epoch_ms` orders before `run_id`; in (i), the ingester refuses to start, the old record ages, and marks read `store_unreachable`; in (j), each heartbeat writes a record with a new `write_seq`, so the watermark stays fresh and no mark reads `store_unreachable`; and in every arm each airing is either counted once by its store class or covered by a gap, never both; the lost airing is `mark_dropped`, never counted as a result and never content, with no lineage read; the overlap query lists the slot, and marks report one `result_gap` for the stream and window naming that `summons_id`; with no later loop the result is never counted and the gap stays. Ablation arms: the lost line treated as never heard, so no gap is shown and a mark reads quiet for a summons whose result was on air; and, in (b) or (g), the airing counted as a result by its store class and also covered by the gap, so one airing is in two places; each fails the case | `[proposed: #199]` |
 | 3 | An unauthorized invoker (unverified, over budget, or a heard item) | refused before any read; the read counter stays at zero | `[proposed: #199]` |
 | 4 | A revocation lands while the worker is queued; another lands mid-run | the queued worker makes no read; the running worker's next read is refused, and the run ends in a failure record | `[proposed: #199]` |
 | 5 | A run fails (worker error, deadline, budget) | a sung failure record through the slot, naming the reason | `[proposed: #199]` |
@@ -1658,6 +1706,7 @@ end-to-end form of the same test, and these cases are its contract-level part.
 | 8 iv | The record's grantee names a different worker | refused at admission | `[proposed: #199]` |
 | 8 v | The record is forged, altered, or issued by someone without authority over the source | refused at admission | `[proposed: #199]` |
 | 8 vi | The record is valid at admission, then replaced mid-run by one that fails a check, or cannot be fetched | the next read is refused; the run ends in a failure record, reason refused read | `[proposed: #199]` |
+| 8 vii | A consent record signed by a key the fleet manifest lists as a station key (🌿, review on #199) | refused at admission, before any read; the read counter stays at zero | `[proposed: #199]` |
 | 9 i | A revocation lands after the last read, before the success is sent (🌊, review on #199) | the slot fills `failed`, reason revocation; a failure record is sung; nothing read under the consent is published; the success send gets that receipt and is recorded as a duplicate | `[proposed: #199]` |
 | 9 ii | A revocation lands after the accept (under option B, while the slot is still `pending`) | one result is published; the revocation is recorded as after publication; the result stays on air until its TTL or a PLUCK | `[proposed: #199]` |
 | 9 iii | A revocation races the accept | exactly one of 9 i or 9 ii, as ordered by the consent store; the slot holds one state | `[proposed: #199]` |
@@ -1666,6 +1715,7 @@ end-to-end form of the same test, and these cases are its contract-level part.
 | 10 ii | No runner attestation; only the worker reports its version | refused as 10 i | `[proposed: #199]` |
 | 10 iii | An attestation from another summons or binding is replayed | refused as 10 i | `[proposed: #199]` |
 | 10 iv | The worker writes `worker`, `worker_version` or `worker_artifact` into its result | the result is refused (§2.2) | `[proposed: #199]` |
+| 10 v | A runner attestation signed by a key the fleet manifest lists as a station key (🌿, review on #199) | refused as 10 i: the slot fills `failed`, reason worker mismatch | `[proposed: #199]` |
 | 11 i | Vector 1 with its keys reordered and whitespace added (🌫, review on #199) | the binding is Vector 1's | `[proposed: #199]` |
 | 11 ii | A retry of Vector 1 with another `log_destination` and `attempt` | same binding; the retry gets the first receipt as a `duplicate`, never a `conflict` | `[proposed: #199]` |
 | 11 iii | Vector 1 with one change each: a record ref, the window, a `consent_ref`, `worker`, `worker_version`, `worker_artifact`, `deadline_ms`, `budget`, `retry`, `audience` | each gives another binding; a send under it is refused as a `conflict` | `[proposed: #199]` |
@@ -1812,6 +1862,7 @@ Each names who should decide. Nothing here is decided by this draft.
 | 22 | 2026-11-29 | 🍃 | **🕯's** review on #199 at `4f6f85ed` (REQUEST_CHANGES on two edges; rev 20's findings and the checker change closed), as text only. (1) The rev 21 "hold the line, then push once" was not restart-durable, so a held line lost to a crash is now dropped. An ingester restart is treated as an unreachable window, from the last line it had pushed (read back from the metric store) to its first successful recovery read. Every airing in it, held or classified but unpushed, is dropped; the overlap query runs, and marks report one `result_gap` for the stream and window; while the ingester is down a mark reads `store_unreachable`. The residual is stated: a result whose only airing was held and lost reads as a gap until a later loop is counted, and stays a gap if none comes. No new durable state is needed. New case 2h xix covers a crash while held and a crash between classification and push, with an ablation arm. (2) Selector reachability is now defined over full candidate label tuples, (`station`, `stream`, `signer`), with `signer` the worker station's current, unrevoked `key_id` in the manifest, and every label matcher is evaluated against them. Admitted selectors are re-evaluated before any manifest change takes effect: a grant, a new or revoked station, or a key rotation. The suspension rule is the same. Case 2c gains a `signer`-only refused arm, a key-rotation suspension arm, and a non-worker-key control arm. |
 | 23 | 2026-11-29 | 🍃 | **🌿's** rev 21 read on #199 (its one blocker, from his own S28 nudge; still carried at rev 22), as text only. The station-signed "no accept" of rev 21 is dropped. It would have used the station's frame key for a message that is not a frame, which RFC-0001 §9.3 forbids (a canticle frame key signs nothing outside the protocol, and RFC-0001 has no acknowledgement, §14). It contradicted this RFC's own "adds no new signature or key use", and it changed nothing besides. Now an accept-query reply that is not an accepted frame passing the full receipt check is no answer and not final; the relay may query again until the horizon plus the TTL, after which the slot stays stuck with its gap shown. The station signs nothing but frames. Case 2h xviii is rewritten (a non-frame reply changes nothing, and a later valid frame still publishes), and 2h xv's arm follows. |
 | 24 | 2026-11-29 | 🍃 | **🕯's** review on #199 at `2e5f98d5` (REQUEST_CHANGES on two enforcement gaps; the no-accept fix sound), as text only. (1) Ingester liveness has a fail-closed owner: the authority layer's mark evaluator reads a result stream only with its ingester's watermark record, and if that record is older than the declared freshness bound every mark on those streams reads `store_unreachable`, so a dead ingester fails closed without exporting anything. The restart boundary is now a durable watermark persisted with each push and heartbeat: `W` (the earliest heard time of a line still held, or the last pushed line's), with `(run_id, push_seq)`. The window opens at `W`, inclusive; an airing at or after `W` whose line is not already pushed, judged by frame identity and never heard time, is dropped, and pushed lines stay counted, deduplicated by frame identity. Case 2h xix gains later-push, equal-time and down-before-recovery arms. (2) Admitted selectors are also re-evaluated before any worker-registry addition, removal or remap, under the same suspension rule; case 2c gains the registry arm. Also, the held-state owner bullet's last sentences, moved under the lost-line bullet by rev 22, are back in place. Pinned for 🕯's check. (a) `W` is written first, computed with every line not yet acknowledged as pushed counted as held, and advances past a line only after its push is acknowledged; at each start the ingester persists `(run_id, 0)` with `W` = its start time. So a crash between a record and its push loses no line and never moves `W` past an un-pushed one. This order was chosen over one combined write, which a Loki push does not make atomic across series. (b) Case 2h xix states the later-push, tie and first-line outcomes by frame identity (arms c, d and the new f). (c) The authority layer enforces re-evaluation before a registry or manifest change takes effect, by publishing a versioned candidate-tuple set only after the re-evaluation and its suspensions are committed. |
+| 25 | 2026-11-29 | 🍃 | **🌿's** rev 23 read on #199 (a comment, checked against rev 24) and **🕯's** review at `78981624`, as text only. (🌿 B1) One airing no longer lands in two classes. The class belongs to the store, and the mark's count follows from it: a line lost at an ingester crash, or an airing the store never saw while it was down, is `mark_dropped`, a mark-side counting state defined in §0.4 and not a fifth class. It is covered by a `result_gap`, never also counted in its store class, and its store class is unchanged; a later line of the same frame is counted once and leaves the gap. §0.4 says Dropped is a store class, not a crash outcome; §3.1 and §6.1's class sentence names the unclassified case; the store-outage window's airings are `mark_dropped`; and 2h xi and 2h xix assert never both. (🌿, nonblocking) Consent issuers and runners are barred from signing with a station key, per RFC-0001 §9.3; cases 8 vii and 10 v. 2h iii says accept query. (🕯 1) Watermark records are keyed `(start_epoch_ms, run_id, write_seq)`, `write_seq` incrementing on every write, heartbeats included, and the greatest key is current; freshness is judged by the record's own write time, with a skew allowance. An ingester whose start time is not later than the current record's refuses to start, failing closed, chosen over the metric store's ingestion order, which is not a comparable key. (🕯 2) Lines carry `key_id`, `epoch` and `seq` as Loki structured metadata beside the `stream` label, so recovery matches frame identity exactly; marks still never filter on it. The recovery read waits out a declared visibility bound, and a line that appears later is counted once and leaves the gap. 2h xix gains arms (g) to (j). |
 
 ---
 
