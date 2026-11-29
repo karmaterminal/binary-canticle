@@ -132,11 +132,15 @@ This RFC adds:
   (§5.2). A **send** is one delivery of a result to the slot. An attempt may make several sends.
 - **Retry horizon** and **replay horizon:** the last instants at which an attempt may still send, and at
   which a filled slot may still be replayed to the station (§5.2).
+- **Result**, **held**, **dropped** and **not-result:** the four classes of an aired item that carries a
+  `summons_id` on a result stream, decided in that order, with not-result only for an item that is none of
+  the other three (§6.1).
 - **Held** and **`held_overrun`:** an aired item that matches its slot's template before the slot has
   recorded an accepted frame is held, neither a result nor content, until the accepted frame or the slot's
   fixed horizon classifies it. A slot whose bounded set of held candidates has overflowed is in
   `held_overrun`, a named unknown: never quiet, never a result, never content. An airing the full set could
-  not keep is counted in the slot's `held_dropped` counter and stays a named count gap for good (§6.1).
+  not keep is **dropped**: counted in the slot's `held_dropped` counter, it stays a named count gap for good,
+  never a result, never content and never not-result (§6.1).
 - **Input key:** the digest of a summons's worker and event, without its `summons_id` (§5.2). Poison is
   counted against it, and a **parked** input key admits no summons until it is released.
 - **Digester:** one worker type, implemented by 🕯 and reviewed by 🪨 on #198, that reads princes' session activity under consent and
@@ -370,7 +374,12 @@ and one consent. It does not get their text.
   no body byte outside the stamped lineage `[proposed: #199]`. The ingester MUST stamp `summons_id` only on a
   record that passes §6.1's result test: signed by a worker station on a result stream its manifest grants,
   with a `summons_id` the slot holds filled (`succeeded` or `failed`, with publication `pending` or
-  `published`), signed by the station key the slot recorded at admission, and that passes the slot's airing gates (§6.1): an exact loop of the accepted frame, or a valid refresh of it. An item that would match only once the slot records its accepted frame is held, neither a result nor content, until it is classified (§6.1).
+  `published`), signed by the station key the slot recorded at admission, and that passes the slot's airing gates (§6.1): an exact loop of the accepted frame, or a valid refresh of it.
+  Every record carrying a `summons_id` on a result stream is exactly one of four classes, decided in this
+  order: **result**; **held** (it would match only once the slot records its accepted frame, and is neither a
+  result nor content until it is classified); **dropped** (it overflowed the slot's held set: it is never
+  classified, never a result and never content, its lineage is never read, and only the slot's `held_dropped`
+  count is reported, for good); and, only for a record that is none of these, **not-result** (§6.1).
   Lineage-shaped bytes in any other record get no `summons_id` label (§8 cases 2d, 2f and 2g)
   `[proposed: #199]`. Which ingester that is, is §9's (metric inputs)
   `[open: §9]`.
@@ -1028,9 +1037,15 @@ on the frame would count one result more than once.
   not a result is named by its identity fields: its verified signer, `epoch`, stream and `seq` (§0.4).
 - **The result test.** A record is a result only if it is signed by a worker station on a result stream its
   manifest grants, with a `summons_id` the slot holds filled (`succeeded` or `failed`, with publication
-  `pending` or `published`), signed by the station key the slot recorded at admission, and that passes the slot's airing gates (§6.1): an exact loop of the accepted frame, or a valid refresh of it. An item that would match only once the slot records its accepted frame is held, neither a result nor content, until it is classified (§6.1).
-  A record that fails it, and is not held, is not that result, whatever its body says: it gets no `summons_id` label, its lineage-shaped bytes are content (§0.2
-  claim 1), and no election reads a chain from it `[proposed: #199]`.
+  `pending` or `published`), signed by the station key the slot recorded at admission, and that passes the slot's airing gates (§6.1): an exact loop of the accepted frame, or a valid refresh of it.
+  Every record carrying a `summons_id` on a result stream is exactly one of four classes, decided in this
+  order: **result**; **held** (it would match only once the slot records its accepted frame, and is neither a
+  result nor content until it is classified); **dropped** (it overflowed the slot's held set: it is never
+  classified, never a result and never content, its lineage is never read, and only the slot's `held_dropped`
+  count is reported, for good); and, only for a record that is none of these, **not-result** (§6.1).
+  A record that is not-result, being neither a result, held nor dropped, is not that result, whatever its
+  body says: it gets no `summons_id` label, its lineage-shaped bytes are content (§0.2 claim 1), and no
+  election reads a chain from it `[proposed: #199]`.
 - **The slot records its station at admission** (🌿, re-reviews on #199). The authority layer creates the
   slot, empty, when it admits the summons, and MUST record in it the station key the result will be signed
   by. The summons does not carry that key, so the authority layer looks it up the other way round from
@@ -1071,10 +1086,11 @@ on the frame would count one result more than once.
   `expires_at`. The station's accept receipt MUST carry them, and the relay records them with the receipt.
   Under option A the station's accept is the publication, so the slot records them at once
   `[proposed: #199]`.
-- **Three classes, and the airing gates** (🕯, reviews on #199). Every aired item that carries a `summons_id`
-  on a result stream is exactly one of **result**, **not-result** or **held**. It is a result only if it
-  passes one of the two gates below, tried in order. It is held only as the next bullet says. Anything else
-  is not-result `[proposed: #199]`:
+- **Four classes, and the airing gates** (🕯, reviews on #199). Every aired item that carries a `summons_id`
+  on a result stream is exactly one of **result**, **held**, **dropped** or **not-result**, decided in that
+  order. It is a result only if it passes one of the two gates below, tried in order. It is held or dropped
+  only as the bullets after them say. Not-result is the fallback, and only for an item that is neither a
+  result, held nor dropped: a dropped item MUST NOT reach it `[proposed: #199]`:
   1. **Exact loop.** The slot has recorded the accepted frame, and the aired frame's SHA-256 equals it:
      the same bytes, signature included. Nothing is projected out (RFC-0001 §7.2; and §7.3 across a restart,
      where a station that kept its live set loops the original bytes).
@@ -1122,15 +1138,17 @@ on the frame would count one result more than once.
     content: the kept candidates resolve by the accepted hash, and a dropped airing stays a counted gap.
   - **Overflow is `held_overrun`, and a dropped airing is a counted gap.** When a distinct candidate arrives
     for a slot whose set is full, or the store-wide bound is reached, that airing is not kept: the slot enters
-    `held_overrun`, a named unknown, never quiet, never a result and never content, and the slot's
-    `held_dropped` counter MUST count the airing (a loop of a dropped frame counts again, since without its
-    hash it cannot be told apart) `[proposed: #199]`.
+    `held_overrun`, a named unknown, never quiet, never a result and never content. The airing's class is
+    **dropped**, and the slot's `held_dropped` counter MUST count it (a loop of a dropped frame counts again,
+    since without its hash it cannot be told apart) `[proposed: #199]`.
   - **The kept candidates resolve; the dropped airings never do** (🕯, review on #199). When the slot
     records the accepted frame, each kept candidate is classified under gates 1 and 2 as above. Or the slot's
     fixed horizon passes with no accepted frame, and every kept candidate is not-result. Either way, a dropped
     airing is never classified: no bytes of it were kept, so the accepted hash cannot tell whether it was the
-    real frame. It MUST stay a counted gap for good, never a result and never content, and its lineage MUST
-    NOT be read, so a dropped real frame can never reopen 🌿's B1 `[proposed: #199]`. This RFC chooses that over
+    real frame. **Dropped is terminal:** the airing MUST stay dropped for good, even after the slot resolves,
+    never a result and never content, and MUST NOT be routed through the not-result fallback. Its lineage
+    MUST NOT be read, and only the slot's `held_dropped` count is reported, so a dropped real frame can never
+    reopen 🌿's B1 (§8 case 2h ix) `[proposed: #199]`. This RFC chooses that over
     keeping or re-reading the stream's raw bytes until the horizon. Keeping every overflowed frame would be
     the unbounded, sender-driven storage the bounded set exists to refuse, and re-reading needs an archive of
     the raw stream that RFC-0001's lossy broadcast does not keep and RFC-0002 §7.1 leaves open. A counter is
@@ -1143,7 +1161,9 @@ on the frame would count one result more than once.
     slot in `held_overrun`: it waits until the item is classified, then counts it in its final role. A mark
     that is waiting MUST say which it waits on, `held` or `held_overrun`, never quiet (§5.1). Once the slot
     resolves, the mark advances, and MUST report the slot's `held_dropped` count as a named count gap covering
-    those airings: unknown, never quiet, never content and never a result `[proposed: #199]`. This RFC picks
+    its dropped airings: unknown, never quiet, never content and never a result. The mark's vocabulary is
+    therefore four classes and two waits: it counts results, ignores not-results as results, waits on `held`
+    or `held_overrun`, and reports `dropped` airings as a count gap `[proposed: #199]`. This RFC picks
     waiting over excluding the item because exclusion would drop a real result from the count for good, while
     waiting keeps the count exact and is bounded by the slot's fixed horizon `[proposed: #199]`.
   - **Why the hold has bounds although only the worker's own key can cause it.** Holding a mark's
@@ -1327,6 +1347,7 @@ In the running example, a result of `smn-fx-0001` carries `mark:fixture-quiet` i
 | Threat | What stops it | Residual, today |
 |---|---|---|
 | An ambient message becomes instructions | §3.2: a heard item is never an invoker; §2.1: references only; RFC-0002 §0.2 | a worker that reads a referenced record may still be steered by what it reads. That is the worker's input boundary (#198 for the digester), not the summons'. A metric whose real selector is not its declared one, such as a body filter hidden behind honestly declared inputs, lets content decide a summons: §6.3's second named loss, bounded only by §3.1's budget. A prince that summons for itself after reading heard material acts on its own judgement, outside claim 1 and bounded the same way. `[open: §9]` |
+| A real result read as content, or a copy read as a result | §6.1's four classes, decided in order: result by an exact loop or a valid refresh of the accepted frame; held until the slot records that frame; dropped, never classified, when the held set overflows; not-result only for an item that is none of these | a dropped real airing is never counted: the mark reports it only as a count gap. `[proposed: #199]` |
 | A summons storm (cost, wakes) | §3.1 debounce, cooldown and per-kind budget; §6.2 no wake by default; the control socket never takes `alarm` (§1.1) | budget defaults are open (§9). `[proposed: #199]` |
 | Consent leaks through a summary | §4.1 audience bound; §4.4 bounded summary; lineage names what was read | whether a summary reveals more than its consent allowed cannot be checked mechanically. It needs a reviewer, or a stricter aspect. `[open: §9]` |
 | Replay of a summons | §5.3: one slot per `summons_id`; a changed replay conflicts; the binding covers the admitted envelope | the slot's place is open (§5.3 A or B). `[open: §9]` |
@@ -1383,7 +1404,7 @@ end-to-end form of the same test, and these cases are its contract-level part.
 | 2h vi | Option B, horizon release with overrun: as 2h v, and the slot never records an accepted frame | the mark shows `held_overrun` until the slot's fixed horizon; at the horizon every kept candidate becomes not-result, the dropped airing stays a counted gap, and the mark moves on, reporting the gap; no summons was admitted from any airing | `[proposed: #199]` |
 | 2h vii | A station key rotation between admission and the first airing: the worker's station signs with its new key (🌿, re-review on #199) | the item is not-result and never held, since the slot's recorded key wins; the slot stays `pending` until its fixed horizon and is shown as stuck | `[proposed: #199]` |
 | 2h viii | Option B, keyed template: the station accepts the first airing, and before the relay records the accepted frame it re-issues a valid refresh, which is heard and held (🕯, review on #199) | when the slot records the accepted frame, the first airing is a result by gate 1 and the refresh by gate 2, judged from its kept fields; neither becomes not-result; each is counted once with the record under `(station key, summons_id)` | `[proposed: #199]` |
-| 2h ix | Option B, overrun with the real frame dropped and no later loop: four bogus candidates fill the set, the real first airing is the fifth, and the station airs it only once before the test ends (🕯, review on #199) | the real airing is never kept; `held_dropped` is 1; when the slot records the accepted frame, the four kept become not-result; the dropped airing is never a result and never content, no chain is read from it, and no election admits it; the mark reports a count gap of 1, never quiet, and the result is never counted from that airing | `[proposed: #199]` |
+| 2h ix | Option B, overrun with the real frame dropped and no later loop: four bogus candidates fill the set, the real first airing is the fifth, and the station airs it only once before the test ends (🕯, review on #199) | the real airing is never kept; `held_dropped` is 1; when the slot records the accepted frame, the four kept become not-result; the dropped airing's class is dropped, decided before the not-result fallback, and it stays dropped after the slot resolves; it is never a result and never content, no chain is read from it, and no election admits it; the mark reports a count gap of 1, never quiet, and the result is never counted from that airing. Ablation arm, the not-result fallback applied to the dropped airing: its lineage is read as content, and the case fails | `[proposed: #199]` |
 | 3 | An unauthorized invoker (unverified, over budget, or a heard item) | refused before any read; the read counter stays at zero | `[proposed: #199]` |
 | 4 | A revocation lands while the worker is queued; another lands mid-run | the queued worker makes no read; the running worker's next read is refused, and the run ends in a failure record | `[proposed: #199]` |
 | 5 | A run fails (worker error, deadline, budget) | a sung failure record through the slot, naming the reason | `[proposed: #199]` |
@@ -1539,6 +1560,7 @@ Each names who should decide. Nothing here is decided by this draft.
 | 13 | 2026-11-29 | 🍃 | **🕯's** review on #199 at `338fbca8` (REQUEST_CHANGES on gate 3), as text only. Gate 3 is removed: its condition, "no accepted frame recorded", also holds before the station accepts anything, so a plain sing matching the template could gain a label and drive a mark or an election that a later withdrawal could not undo. §6.1 now has three classes: result (gate 1, an exact loop, or gate 2, a valid refresh), not-result, and **held**: an item from the slot's recorded station key, on a granted result stream, under a filled `summons_id`, with the `refresh` bit clear, its lifetime within the TTL and horizon and its projection equal to the template, while the slot has recorded no accepted frame. A held item is neither labelled nor counted as content, so 🌿's B1 window stays closed; when the slot records the accepted frame, a held item whose SHA-256 equals it becomes a result and any other becomes not-result; at the replay horizon an unclassified one becomes not-result. A mark's counted-through position waits on a held item and shows that it waits, chosen over exclusion so that a real result is never dropped from the count. §6.1 and §3.1 use the same words. 2d iii is now held, then result; 2e i is held, then refused; 2g's gate-3 arm is gone; new cases 2h i to iii (a pre-accept plain sing held, then not-result, never labelled; a real result held, then result; a hold never accepted, not-result at the horizon). |
 | 14 | 2026-11-29 | 🍃 | **🕯's** review on #199 at `9bde8e56` (REQUEST_CHANGES on the hold's bound; gate 3 closed), and two of **🌿's** earlier points (S20, S21), as text only. (Fixed horizon) Every held candidate of a slot shares the slot's replay horizon, `deadline_ms + r`, recorded at admission beside the station key; no airing, candidate or later `r` re-arms it, and an item first heard at or after it is not-result at once. (Bounded set) A slot keeps at most `N = 4` held candidates, distinct by frame SHA-256, 64 bytes each (`B = 256` bytes), and a store at most 1 024 across all slots. The bound is small because a slot has one terminal record and its accepted frame is one hash. 🌿's cap of one was weighed and refused, because a bogus first candidate would make the real result not-result and its lineage content, reopening his B1. (Overflow) A full set, or the store-wide bound, puts the slot in `held_overrun`, a named unknown, never quiet, result or content, resolved by the accepted hash (the kept match is a result, the rest not-result, and a dropped real frame is a result at its next exact loop by gate 1) or released by the fixed horizon. Liveness does not depend on the held set, since gates 1 and 2 classify later airings once the frame is recorded. A mark waits on `held` or `held_overrun` and says which; the hold is bounded because blocking a counted-through position is a control-plane availability effect, not station testimony. A keyed refresh re-issued before the relay's record is held too. §0.4 defines held and `held_overrun`. (S20) The station key lookup is named (worker registry to station name, then the fleet manifest's one non-revoked `stations` entry of that `name`, and its `key_id`), the recorded key wins, and §9 decides the admission-to-airing rotation gap: an item under another key is not-result, never held, and the slot stays stuck to its horizon. (S21) `budget.result_bytes` bounds the summary's encoded size, escaping included (§2.2), so cases 14 iv and v and §5.3's arithmetic agree. New cases 2h iv to vii (no re-arm, overrun, horizon release with overrun, rotation). |
 | 15 | 2026-11-29 | 🍃 | **🕯's** review on #199 at `d40921df` (REQUEST_CHANGES on two classification edges; the horizon, the bounded set, S20 and S21 closed), as text only. (1) When the slot records the accepted frame, every held candidate runs through both gates, gate 1 by hash or gate 2 as a valid refresh judged from its kept `epoch`, `seq`, times and `refresh` bit (now kept too), and only one failing both is not-result; new case 2h viii, a refresh held before the receipt becomes a result. (2) A dropped airing is never classified: no bytes of it are kept, so it is counted in the slot's `held_dropped` counter and stays a named count gap for good, never a result and never content, with its lineage never read. A later exact loop is a result by gate 1 as a new airing, which restores the result but not the dropped airing. The counter was chosen over keeping or re-reading raw stream bytes, which would be unbounded sender-driven storage or need an archive RFC-0001 does not keep. The mark reports the gap after it advances. Cases 2h v and vi now report the gap; new case 2h ix drops the real frame with no later loop. §0.4 names `held_dropped`. |
+| 16 | 2026-11-29 | 🍃 | **🕯's** review on #199 at `4821d276` (REQUEST_CHANGES on the classifier; both rev 14 edges closed), as text only. The exhaustive classifier now has four classes, named in identical words in §6.1's result test and §3.1's ingester rule and decided in order: result, held, dropped, and not-result only for an item that is none of these. A dropped airing no longer falls through to the not-result fallback, where its lineage would have been content. Dropped is terminal, even after the slot resolves, and only the `held_dropped` count is reported. §6.1's class bullet, the overflow and resolution bullets and the mark's vocabulary say four classes; §0.4 defines them; §7 gains a row for a real result read as content or a copy read as a result. Case 2h ix pins the no-fallback path with an ablation arm (the fallback applied to the dropped airing reads its lineage as content, and the case fails). |
 
 ---
 
