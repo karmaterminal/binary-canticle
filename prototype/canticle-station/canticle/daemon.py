@@ -231,12 +231,14 @@ class Daemon:
         self.udp: Optional[socket.socket] = None
         self.intake: Optional[Intake] = None
         self._hear_at: Optional[asyncio.Handle] = None   # when the queued datagrams are heard next
-        # The reader may empty and reopen a lane several thousand times while the event loop is busy.  One wake is
-        # enough to start draining the whole ready set: posting one callback for every reopen lets those callbacks
-        # themselves become the backlog (#177).  This flag crosses the reader/event-loop boundary under its own lock;
-        # the event-loop callback clears it before it drains, so a genuinely new ready set can wake the loop again.
-        self._reader_wake_lock = threading.Lock()
-        self._reader_wake_pending = False
+        # At most one intake turn is posted or running at a time, whoever posts it: the reader, the turn before it, or
+        # the retry timer (#177). The reader may empty and reopen a lane several thousand times while the event loop
+        # is busy; a callback for every reopen made those callbacks the backlog, and one beside the turn the loop
+        # schedules itself put each turn ahead of the writers of the one before. The flag crosses the reader/event-loop
+        # boundary under its own lock. It is set while a turn is posted or running and cleared only when a turn ends
+        # with nothing for the next one to do at once, so a new ready set can wake the loop again.
+        self._turn_lock = threading.Lock()
+        self._turn_pending = False
         self.server: Optional[asyncio.base_events.Server] = None
         self._lease = None
         self._stop: Optional[asyncio.Event] = None
@@ -546,42 +548,51 @@ class Daemon:
             pass    # the loop has closed: the run is over
 
     def _wake_from_reader(self, loop) -> None:
-        """Post at most one reader wake until the event loop takes it.
+        """Post an intake turn, unless one is posted or running already (#177).
 
         ``Intake`` already wakes only when a queue changes from empty to ready.  Under a flood the event loop can
         empty that queue between reader batches, though, and each reopen used to append another
         ``call_soon_threadsafe`` turn.  Those turns ran ahead of the socket clients and made publication latency grow
-        with the flood's age.  A single pending turn is sufficient: ``_hear_queued`` keeps scheduling itself while
-        anything remains ready.
+        with the flood's age.  Nor may one wait beside the turn the loop schedules itself: it ran next, before the
+        writers of what the turn before had published. A turn looks again when it ends (``_hear_queued``), so a
+        wake while one is posted or running loses nothing.
         """
-        with self._reader_wake_lock:
-            if self._reader_wake_pending:
+        with self._turn_lock:
+            if self._turn_pending:
                 return
-            self._reader_wake_pending = True
+            self._turn_pending = True
         try:
-            loop.call_soon_threadsafe(self._reader_wake)
+            loop.call_soon_threadsafe(self._hear_queued)
         except RuntimeError:
-            with self._reader_wake_lock:
-                self._reader_wake_pending = False
+            with self._turn_lock:
+                self._turn_pending = False
 
-    def _reader_wake(self) -> None:
-        with self._reader_wake_lock:
-            self._reader_wake_pending = False
+    def _retry(self) -> None:
+        """The retry timer's turn, unless the reader has posted one meanwhile: that one hears instead."""
+        with self._turn_lock:
+            if self._turn_pending:
+                return
+            self._turn_pending = True
         self._hear_queued()
 
     def _hear_queued(self) -> None:
         """Hear one batch of what the intake has waiting, in its order, as one durable save. The loop gets its turn
-        between batches, however much waits."""
+        between batches, however much waits: the next batch's turn is queued behind what this one woke, the writers
+        of what it published among them. Runs with ``_turn_pending`` set; that ends only when this turn has looked
+        and found nothing to hear at once."""
         if self._hear_at is not None:
             self._hear_at.cancel()
             self._hear_at = None
-        if self.intake.stopped:
-            return
-        self._call(self._hear_batch)
-        if self.failed is None and self.intake.waiting():
-            loop = asyncio.get_running_loop()
-            self._hear_at = (loop.call_soon(self._hear_queued) if self.intake.took
-                             else loop.call_later(RETRY_S, self._hear_queued))
+        if not self.intake.stopped:
+            self._call(self._hear_batch)
+        loop = asyncio.get_running_loop()
+        with self._turn_lock:     # what the reader places from now on, it wakes for itself
+            more = self.failed is None and not self.intake.stopped and self.intake.waiting()
+            self._turn_pending = soon = more and bool(self.intake.took)
+        if soon:
+            self._hear_at = loop.call_soon(self._hear_queued)
+        elif more:
+            self._hear_at = loop.call_later(RETRY_S, self._retry)
 
     def _hear_batch(self) -> None:
         batch = self.intake.take(HEAR_BATCH)
