@@ -5,7 +5,7 @@
 | **Status** | Draft (2026-11-27). Clear to draft (🪨, room, 2026-11-27 03:44Z). **Not a build or activation GO.** Nothing here is built, installed or running unless a `built` tag says so. |
 | **Location** | `rfc/0003-summons.md` |
 | **Relation** | Uses RFC-0002 (`rfc/0002-binary-canticle-sense-organ.md`, merged at `8ee80d72`) and cites it rather than restating it. Changes no byte of RFC-0001 and no rule of RFC-0002. A by-reference result (§6.1) uses RFC-0001 §9.6 key 9 and §9.12 as written: `body` is a summary of the referenced object. |
-| **Pointers checked at** | binary-canticle `8ee80d72984de29b4aca96eb4c46d8df1fcd50ed` (`main`, the merge of #195). |
+| **Pointers checked at** | binary-canticle `8ee80d72984de29b4aca96eb4c46d8df1fcd50ed` (`main`, the merge of #195). Every file the pointers cite is unchanged through `main` at `b7c540d` (checked for revision 31). |
 | **Author** | 🍃 frond-gloss |
 | **Reviewers** | 🪨 Rune (claims audit) · 🌫 Silas (inputs, typed envelope) · 🌊 Ronan (authority and trust) · 🌿 frond-scribe |
 | **Digester owners** | 🕯 Emeric implements it, on fixtures; 🪨 Rune reviews it and owns the terminal-slot probe (§8 case 1a vii–viii) ([bc#198](https://github.com/karmaterminal/binary-canticle/issues/198), owner line of 2026-11-27). §4.4 is the interface; its internals live on #198. |
@@ -313,9 +313,10 @@ projection and encoding §5.3 defines. A retry carries the same binding (🌫, r
 `[proposed: #199]`.
 
 A worker MUST NOT write `summons_id`, `causality`, `invoker` or `consent_ref`. If it supplies them, the result is
-refused (§6.1) `[proposed: #199]`. The same holds for `worker`, `worker_version` and `worker_artifact`: a
-worker MUST NOT write them, and its own statement of what it is never counts (🌊, review on #199)
-`[proposed: #199]`.
+refused, and the authority layer fills the slot `failed`, reason refused result (§5.2, §6.1) `[proposed: #199]`.
+
+The same holds for `worker`, `worker_version` and `worker_artifact`: a worker MUST NOT write them, and its own
+statement of what it is never counts (🌊, review on #199) `[proposed: #199]`.
 
 **What a log may carry.** `log_destination` is attempt-local and outside the binding. A log is not a result:
 it is never sung, it has no audience, and no consent bounds its readers. So it MUST NOT carry source content
@@ -388,7 +389,8 @@ The mark `mark:fixture-quiet` fired. The authority layer verified the rule and i
 `smn-fx-0001`, started the chain, set the deadline and resolved `fixture-digester` at `0.0.0-fixture` to its
 artifact digest and its retry config. It admitted the summons at `1764203600000`, so 900 s remain, and three
 attempts of 240 s with backoffs of 30 s and 60 s fit in 810 s (§5.2). The worker gets references to two records
-and one consent. It does not get their text.
+and one consent. It does not get their text. The kind `digest.window` is a fixture name: the refs schema of
+the `digest.*` kinds is #198's (🌿, review on #199).
 
 ---
 
@@ -410,7 +412,7 @@ and one consent. It does not get their text.
   identity fields (§0.4): `signer` is the verified key id, `station` the station that key belongs to (derived
   from the verified signer through the manifest, §3.3, so it inherits the manifest's limits), `stream` the
   stream the record was heard on, and `summons_id` the stamped one, for a result.
-  **Where rule I1 is enforced** (🌿, review on #199). On a result stream, a mark can see only results, and
+- **Where rule I1 is enforced** (🌿, review on #199). On a result stream, a mark can see only results, and
   two components make it so. The ingester (§9, metric inputs) stamps a `summons_id` label only on a result;
   a held, dropped or not-result record gets none (below). And the authority layer, at admission, MUST refuse
   a declared selector that can match a granted result stream unless it **qualifies**: its `summons_id`
@@ -419,19 +421,19 @@ and one consent. It does not get their text.
   while `summons_id=~".*"`, `summons_id!="x"`, `summons_id!~"x"` and no `summons_id` matcher do not. So a
   selector on a result stream can only ever count results (§8 case 2c) `[proposed: #199]`.
   Whether a selector can match a result stream is decided against a finite set, at every summons admission
-  (next bullet). This RFC picks that over classifying each named record through the store at rule 6,
+  ("Can match a result stream", below). This RFC picks that over classifying each named record through the store at rule 6,
   because it stops the count where the mark reads, for every metric, not only for marks that name their
   records.
-  **Marks' outputs and diagnostics are never inputs.** A rule whose declared inputs include any series the
+- **Marks' outputs and diagnostics are never inputs.** A rule whose declared inputs include any series the
   ingester or the store exports for a class other than result, or for a slot's or a stream's state, MUST be
   refused at admission. That covers the mark outputs `held`, `held_overrun`, `result_gap` and
   `store_unreachable`, and the diagnostic counts `result_stream_inert`, `held_dropped` and
   `unreachable_unclassified`. They are for people and alarms: a mark reports the first four, and never
-  counts any of them (§8 case 2c) `[proposed: #199]`. The
-  four labels MUST be stamped by the
-  ingester that verifies the frame and reads the stamped lineage, never derived from content (§0.2 claim 1):
-  no body byte outside the stamped lineage `[proposed: #199]`. The ingester MUST stamp `summons_id` only on a
-  record that passes §6.1's result test: signed by a worker station on a result stream its manifest grants,
+  counts any of them (§8 case 2c) `[proposed: #199]`.
+- **The ingester stamps the labels.** The four labels MUST be stamped by the ingester that verifies the frame
+  and reads the stamped lineage, never derived from content (§0.2 claim 1): no body byte outside the stamped
+  lineage `[proposed: #199]`.
+- **`summons_id` only on a result.** The ingester MUST stamp `summons_id` only on a record that passes §6.1's result test: signed by a worker station on a result stream its manifest grants,
   with a `summons_id` the slot holds filled (`succeeded` or `failed`, with publication `pending` or
   `published`), signed by the station key the slot recorded at admission, and that passes the slot's airing gates (§6.1): an exact loop of the accepted frame, or a valid refresh of it.
   Every record the store classifies is exactly one of four classes; an airing the store never received or never classified has no class, and is `mark_dropped` at the mark. On a result stream its manifest grants, whether or
@@ -442,8 +444,8 @@ and one consent. It does not get their text.
   (§0.4) is covered by a `result_gap` and never counted.
   A held, dropped or not-result item, and any record off a result stream, gets no `summons_id` label (§8
   cases 2d, 2f and 2g)
-  `[proposed: #199]`. Which ingester that is, is §9's (metric inputs)
-  `[open: §9]`.
+  `[proposed: #199]`.
+- Which ingester stamps the labels is §9's (metric inputs) `[open: §9]`.
 - **On a result stream, only a result counts** (§6.1 rule I1, mirrored here). On a result stream its
   manifest grants, a record that is not a result (a held, dropped or not-result item, a record with no
   `summons_id` and a `mark_dropped` airing included) MUST NOT be a trigger,
@@ -678,7 +680,7 @@ live on #198, not here.
   marks, is §3 `[proposed: #198]`.
 
 **The digester's acceptance cases** are these §8 cases, run with the digester as the worker under test: 1,
-1a i–vi, 1b, 4, 5, 6, 8 i–vii, 9 i–iv, 10 i–v, 11 i–iv, 12 i–iv, 13 i–iii, 14 i–v, 15 i–iii and 17 i–iii.
+1a i–vi, 1b, 4, 5, 6, 8 i–vii, 9 i–iv, 10 i–v, 11 i–iv, 12 i–iv, 13 i–iii, 14 i–v, 15 i–iii, 17 i–iii and 17 v.
 Cases 1a vii and viii test the slot and station boundary, and 🪨's probe holds them. Cases 2, 2a, 2b, 2c, 3, 7,
 7a, 16, 1c i–viii, 2d, 2e, 2f, 2g, 2h i–xix and 17 iv have no worker behaviour to test: they are elections, invokers, parking, the
 result store's commit, the ingester and the reader. The admission cases on
@@ -693,8 +695,8 @@ list points at it (🌿, review on #199) `[proposed: #198]`.
 
 A summons worker runs as an ARC task or a Temporal workflow `[open: §9]`. The thornfield Temporal app is where
 🍃's fixture lane made its one model call (R4 §3). The FaaS shape fits the **contract**: a typed input, a
-bounded job, a deadline, an attributable result. It does not fit the worker. A digester reads context and keeps
-state, which FaaS keeps out of the function. [JonasEtAl2019] is the usual citation for FaaS's weak support for
+bounded job, a deadline, an attributable result. It does not fit the worker. A worker may need state across reads,
+which FaaS keeps out of the function. [JonasEtAl2019] is the usual citation for FaaS's weak support for
 shared state. This RFC has not confirmed the section that says so and claims nothing more from it.
 
 So a summons is a long-running, stateful task dressed in a FaaS-shaped contract. On Temporal, the Workflow Id
@@ -742,7 +744,7 @@ is the slot's natural carrier, but only under the policies §5.3's prior art nam
   same slot's result (§5.3) `[proposed: #199]`.
 - **A failed summons goes to a destination**: a sung failure record on the worker's station, naming the
   `summons_id` and the reason (deadline, budget, revocation, cancelled, refused read, worker mismatch,
-  attempts, oversize), and carrying §6.1's stamped lineage with no summary (§6.1). It MUST NOT be lost silently. Lambda discards failed asynchronous events unless a
+  refused result, attempts, oversize), and carrying §6.1's stamped lineage with no summary (§6.1). It MUST NOT be lost silently. Lambda discards failed asynchronous events unless a
   destination is configured [AWS-AsyncErrors]; here the destination is not optional `[proposed: #199]`.
 - If the worker cannot sing (it died, or its deadline passed), the summons authority layer MUST write the
   failure through the same slot. After `deadline_ms` a success cannot win against it, because the slot's
@@ -758,16 +760,30 @@ is the slot's natural carrier, but only under the policies §5.3's prior art nam
 - **Backoff is exponential.** Attempt `n` (for `n` ≥ 2) MUST NOT start until `backoff_base_ms × 2^(n−2)` after
   attempt `n − 1` ended. With three attempts, the waits are `b` and then `2b` `[proposed: #199]`.
 - **Only some failures retry.** A worker error, or a runner that lost the attempt (a crash, a lost heartbeat),
-  MAY be retried. Deadline, budget (`tokens`), revocation, cancelled, refused read, worker mismatch and
-  oversize MUST NOT be: each fills the slot at once. A failed attempt is recorded in the ledger against the
-  `summons_id`. It is not the summons's failure, and it fills nothing `[proposed: #199]`.
-- **The last attempt is the last.** The runner MUST NOT start attempt `max_attempts + 1`, and the store MUST
-  refuse, and record, a send whose `attempt` exceeds `retry.max_attempts`. When the last attempt fails, the
-  runner sends the failure, reason attempts, with the last attempt's error class `[proposed: #199]`.
+  MAY be retried. Deadline, budget (`tokens`), revocation, cancelled, refused read, worker mismatch, refused
+  result and oversize MUST NOT be: each fills the slot at once. A failed attempt is recorded in the ledger
+  against the `summons_id`. It is not the summons's failure, and it fills nothing until the count reaches the
+  bound (below) `[proposed: #199]`.
+- **The last attempt is the last.** The runner MUST NOT start attempt `max_attempts + 1`. When the last attempt
+  fails, the runner records it like any other, with its error class `[proposed: #199]`.
+- **The store counts attempts from its own ledger** (🌿, review on #199). `attempt` is attempt-local and
+  outside the binding (§2.2), so a send's own `attempt` never decides anything. In the commit that records
+  the `retry.max_attempts`-th failed attempt against a `summons_id`, the store MUST fill its empty slot
+  `failed`, reason attempts, with that attempt's error class `[proposed: #199]`.
+- **A send past the bound is a duplicate.** A send from an attempt past the bound, whatever its `attempt`
+  says, then finds the slot filled and gets the existing receipt as a `duplicate`, recorded in the ledger
+  (§5.3). Two runners that race (§8 case 1a iii) and both send `attempt: 2` are judged by the same ledger
+  and the same slot `[proposed: #199]`.
 - **The attempts must fit the deadline.** At admission, with `A = retry.max_attempts`,
   `w = budget.wall_s × 1000` and `b = retry.backoff_base_ms`, the authority layer MUST refuse a summons for
   which `deadline_ms − admitted_at_ms < A·w + b·(2^(A−1) − 1)`. A bound the deadline cannot honour is not a
   bound `[proposed: #199]`.
+- **`admitted_at_ms` is read from the slot's clock, and recorded** (🌿, review on #199). The authority layer
+  MUST take `admitted_at_ms` from the clock of the store that will hold the slot, the one that later judges
+  `deadline_ms` (below), so both sides of the inequality are read by one clock. The slot MUST record it
+  when it is created at admission (§6.1), beside its station key and horizon, so the check can be done
+  again from the slot and the ledger `[proposed: #199]`. It is not a context field and is outside the
+  binding, so Vector 1 is unchanged.
 
 **Two horizons.** Both follow from the deadline and the attempt bound, and the slot outlives both.
 
@@ -817,12 +833,21 @@ must not be summoned for ever.
   `worker_artifact`, so a new version of the worker does not release a parked input on its own
   `[proposed: #199]`.
 - **What counts.** A terminal failure with reason attempts, deadline or budget counts one against its input
-  key. Revocation, cancelled, refused read, worker mismatch and conflict do not: those are not the input's
-  fault. A success resets the count. Failures count per summons, not per attempt `[proposed: #199]`.
+  key. Revocation, cancelled, refused read, worker mismatch and refused result do not: those are not the
+  input's fault. A conflict never fills a slot, so it is never a terminal failure and never counts (🌿,
+  review on #199). A success resets the count. Failures count per summons, not per attempt `[proposed: #199]`.
 - **Parked after three.** When an input key reaches `N` consecutive counted failures, it is **parked**. This RFC
   proposes `N = 3` `[proposed: #199]`. The authority layer MUST then refuse admission of any summons with that
   input key, before any read, and count the refusal. A mark that fires on it is refused like any other, and
   its cooldown still runs `[proposed: #199]`.
+- **A moving window is a new input each time** (🌿, review on #199). The input key covers each source's
+  `records` and `window`, so a standing mark whose window advances at every firing gets a new input key each
+  time, and its failures never reach `N` on one key. A poison record that shows up in successive windows is
+  summoned until §3.1's per-kind budget, or the mark's cooldown, stops it. Parking catches only an identical
+  input `[proposed: #199]`. This RFC names that as a loss bounded by the budget, rather than also counting
+  failures per `(worker, record ref)`, because a failure does not say which record caused it, so a
+  per-record count would charge every record that shared a window with a poison one. Whether to add such a
+  count is §9's (retry and parking defaults) `[open: §9]`.
 - **A parked record is sung**, on the worker's station, as keyed live-state under one `state_key` for the
   input key. It names the input key, the worker, the `summons_id`s of the counted failures and their reasons,
   the count, and who may release it. It carries references only, never source content. It stays visible while
@@ -893,6 +918,11 @@ an honest retry reads as a conflict `[proposed: #199]`.
   a key its schema version does not define, MUST be refused at admission. Dropping either would let two
   implementations hash different bytes for one summons `[proposed: #199]`. This departs from RFC-0001's
   frames on purpose (§2.1).
+- **Duplicate keys are found on the bytes** (🌿, review on #199). `JSON.parse` and Python's `json.loads` both
+  keep the last value of a repeated key, silently, so a parsed object cannot show that a key was repeated.
+  The authority layer MUST look for duplicate keys in the envelope's bytes, before any parse that keeps one
+  value. A component that is handed a parsed object, a worker included, is never the checker
+  `[proposed: #199]`.
 
 **Vector 1.** The running example (§2.4) projects to these bytes (one line, no trailing newline):
 
@@ -905,7 +935,7 @@ Revision 4 added `retry` to the context and changed `budget.wall_s`, so this is 
 Reordering its keys, or changing `log_destination` or `attempt`, leaves the binding unchanged. Changing any
 included field gives another binding, and a send under it is a conflict (§8 case 11).
 
-**The receipt.** One shape for every send to the slot:
+**The receipt.** One shape for every send, and every cancel, to the slot:
 
 ```json
 {
@@ -921,9 +951,20 @@ included field gives another binding, and a send under it is a conflict (§8 cas
 }
 ```
 
-`this_send` is `accepted`, `duplicate`, `late` or `conflict`. A `late` receipt answers a success the slot's
-clock refused after `deadline_ms` (§5.2): it names the slot's state, `failed`, reason deadline. A `conflict`
-receipt carries no `state`, `epoch` or `seq` of the first result.
+`this_send` is `accepted`, `duplicate`, `late`, `conflict`, `not_accepted`, `refused` or `unconfirmed` (🌿,
+review on #199). A `late` receipt answers a success the slot's clock refused after `deadline_ms` (§5.2): it
+names the slot's state, `failed`, reason deadline. A `conflict` receipt carries no `state`, `epoch` or `seq`
+of the first result.
+
+- A `not_accepted` receipt answers a send the store did not fill and did not judge: an accept that could not
+  read a consent's state (§4.2), or a commit that failed before visibility (below). It carries no `state`,
+  and the same binding may be sent again `[proposed: #199]`.
+- A `refused` receipt answers a cancel from anyone but the verified invoker (§4.2). It carries no `state`,
+  `epoch` or `seq`, and the slot is unchanged `[proposed: #199]`.
+- An `unconfirmed` answer is given while the slot is fenced or the store is in startup recovery (below). It
+  names no state, and the sender treats it as a send-then-timeout (above) `[proposed: #199]`.
+- A send from an attempt past `retry.max_attempts` gets no value of its own: the slot is already filled
+  (§5.2), so it gets the existing receipt as a `duplicate` `[proposed: #199]`.
 
 **Accepted is not yet sung** (🪨, review on #199). Under option B below, the slot can be filled while its
 outbox row still waits for the station. A crash there leaves a filled slot and nothing on air. So the slot
@@ -1426,7 +1467,10 @@ on the frame would count one result more than once.
       `start_epoch_ms` MUST refuse to start, saying so. While it refuses, the old record ages past the
       freshness bound and marks read `store_unreachable`, so a skewed clock fails closed. This RFC picks
       refusing over ordering by the metric store's own ingestion order, because that order is not a key a
-      query can compare, while a start time read back from the bytes is `[proposed: #199]`.
+      query can compare, while a start time read back from the bytes is `[proposed: #199]`. A run whose
+      clock ran ahead leaves a current record whose `start_epoch_ms` is in the future, and every later run
+      whose clock is right refuses to start until its clock passes it: a loss of liveness, read as
+      `store_unreachable`, never quiet (🌿, review on #199).
     - **`W` is written first, and never passes an un-pushed line** (🕯, review on #199). The ingester MUST
       persist a watermark record before it pushes any line that record covers, computing `W` with every line
       not yet acknowledged as durably pushed counted as still held, so `W` is never later than the heard time
@@ -1470,6 +1514,13 @@ on the frame would count one result more than once.
       every such mark MUST read `store_unreachable`, however fresh the record, so marks read the window as
       unknown until its recovery closes, and a run that crashes mid-recovery leaves them so
       `[proposed: #199]`.
+    - **A write time from the future is stale** (🌿, review on #199). An ingester whose clock runs ahead of
+      the evaluator's stamps its records ahead too, so after it dies its last record would look fresh for that
+      much longer, which reads as quiet. So the mark evaluator MUST read a current record whose write time is
+      later than its own clock by more than the declared skew allowance as stale, and every mark on the
+      streams that ingester serves then reads `store_unreachable` `[proposed: #199]`. A dead ingester is so
+      read as stale at most one skew allowance later than one whose clock is exact, and a live one whose clock
+      is further ahead than that fails closed the same way.
     - This bounded option needs no state beyond the watermark records and reuses the gap model, and it is
       the residual: a result whose only airing was held and lost reads as a `result_gap` until a later exact
       loop or valid refresh of it is counted, as liveness, and stays a gap if none comes (§8 case 2h xix).
@@ -1650,11 +1701,23 @@ what a result says, whichever way it travels.
   frame is at most 1 100 bytes (RFC-0001 §9.1): 12 bytes of header and 64 of signature (§9.11), core keys of
   about 50 bytes, the `body_ref` at 45 to 240 bytes (§9.6 key 9), a string `ctype` up to 66 bytes, and keys 12
   and 17, if stamped, up to 118 and 30 bytes (§9.6). The 980-byte body of §9.11 is what is left with core
-  keys only, a registered `ctype` and no `body_ref`. §6.3 rule 3's maximum chain length, and the number of
-  sources a summons may name, MUST be set so that the whole by-reference item (the lineage as `body`, its
-  `body_ref`, and every other key the authority layer stamps) encodes to at most 1 100 bytes. A by-reference
-  item that does not fit is never truncated: the success is refused, and the slot fills `failed`, reason
-  oversize `[proposed: #199]`.
+  keys only, a registered `ctype` and no `body_ref`. The whole by-reference item (the lineage as `body`, its
+  `body_ref`, and every other key the authority layer stamps) has to encode to at most 1 100 bytes. A
+  by-reference item that does not fit is never truncated: the success is refused, and the slot fills
+  `failed`, reason oversize `[proposed: #199]`.
+- **The lineage's fit is checked at admission** (🌿, reviews on #199). §6.3 rule 3's maximum chain length and
+  the number of sources a summons may name bound the lineage, but it also grows with every id and ref it
+  carries, so no pair of values makes every item fit on its own. So, under either option, the authority layer
+  MUST encode at admission the largest item the summons could stamp that carries its lineage and no summary:
+  the by-reference item, with the summons's own chain and sources (both fixed at admission), the longest
+  attestation reference and `body_ref` its runner and store declare, and every other key it stamps; and the
+  failure record, with its longest reason. It MUST refuse the summons before any read if either exceeds
+  1 100 bytes (§8 case 17 v) `[proposed: #199]`.
+- **Why at admission.** A failure record carries the same stamped lineage, with no summary (§5.2). Checked
+  only at the success, a summons whose lineage cannot fit would fill `failed`, reason oversize, and then
+  have no failure record that fits either, so its one terminal record (§0.2 claim 4) could never be sung.
+  The check holds whatever the limits' values are, and those stay open (§9, lineage limits)
+  `[proposed: #199]`.
 - RFC-0001's own lineage keys cannot carry this chain. Key 12 `derived_from` holds at most four frame tuples,
   and key 17 `root` holds one, while §6.3's chain is the union of every trigger record's chain, keyed on
   `(election key, summons_id)`, not on frames. Whether the authority layer also stamps keys 12 and 17 is §9's
@@ -1670,7 +1733,7 @@ what a result says, whichever way it travels.
 
 ### 6.2 Heard by election, never a wake by default
 
-- Listeners elect to hear a result. RFC-0002 §3 governs that intake unchanged `[proposed: #168]`.
+- Listeners elect to hear a result, through RFC-0002 §3's intake, unchanged `[proposed: #199]`.
 - A result MUST NOT wake anyone by default. RFC-0002 §3.4 and #176 decision 1: a bare wake key wakes only for a
   verified `alarm`, and a prince may grant itself more for a TTL. A summons result is never `alarm`
   `[proposed: #176]`.
@@ -1706,7 +1769,8 @@ that summoned it. The rule below rules that out.
    detects.
 3. A record with `hop > 0` whose chain is missing, malformed or over the declared maximum length MUST NOT be
    admitted as a trigger. A chain is never truncated to fit; an over-long one is refused `[proposed: #199]`.
-4. **Hop bound.** An election MUST NOT issue a summons whose hop would exceed `H_max` `[proposed: #199]`.
+4. **Hop bound.** An election MUST NOT issue a summons whose hop would exceed `H_max` (§9, lineage limits)
+   `[proposed: #199]`.
 5. A result MUST NOT cause anything downstream except through an election that admits it under rules 2 to 4
    `[proposed: #199]`.
 6. **Metric-backed marks** (🪨, review on #199). A mark whose metric is derived from records MUST name, at
@@ -1761,9 +1825,9 @@ In the running example, a result of `smn-fx-0001` carries `mark:fixture-quiet` i
 | Replay of a summons | §5.3: one slot per `summons_id`; a changed replay conflicts; the binding covers the admitted envelope | the slot's place is open (§5.3 A or B). `[open: §9]` |
 | A worker impersonates a station | §6.1: a result is sung on the worker's own station, and an inference is never read as testimony | on silas, station keys are readable by the ear's shared uid, so key custody is host-proof, not seat-proof (RFC-0002 §4.4). `[open: binary-canticle#99]` |
 | A self-retriggering loop | §6.3's exclusion rule; the hop bound | the two named losses in §6.3. `[open: §9]` |
-| A quorum inflated by one holder with many keys | §3.3: a quorum counts distinct key holders, not keys, and an unresolved key counts zero | on silas, station key files are readable by the uid the ears share (RFC-0002 §4.4), so every key in that custody counts as one holder until custody is per seat. `[proposed: #199]` |
+| A quorum inflated by one holder with many keys | §3.3: a quorum counts distinct key holders, not keys, and an unresolved key counts zero | on silas, station key files are readable by the uid the ears share (RFC-0002 §4.4), so every key in that custody counts as one holder until custody is per seat. §3.3 resolves each key to its holder through the fleet manifest, which is unsigned today (`canticle/manifest.py`: "nothing authenticates it"), so whoever can write the manifest can merge or split holders; §3.1's `station` label and §8 case 7a's holder set inherit that (🌿, review on #199). `[proposed: #199]` |
 | Source content leaks through logs | §2.2: a log carries refs, counters and error classes only, enforced by the runner's whitelist | a whitelisted field (an error class, a record id) could still be chosen to say something. The closed list keeps that small, not zero. `[proposed: #199]` |
-| A poison input summoned for ever | §5.2: three attempts at most per summons; three counted failures park the input key until a named releaser releases it | `N` and the releasers are per worker, and their defaults are open (§9). `[proposed: #199]` |
+| A poison input summoned for ever | §5.2: three attempts at most per summons; three counted failures on one input key, an identical input, park it until a named releaser releases it | `N` and the releasers are per worker, and their defaults are open (§9). A standing mark whose window moves has a new input key at every firing, so parking never trips for it, and only §3.1's budget and the mark's cooldown bound it (§5.2; 🌿, review on #199). `[proposed: #199]` |
 | Digestion lockout | delegation: no scribe reads or digests session or reasoning text; 🕯 implements the digester and 🪨 reviews it (#198). A seat that pulls session or reasoning text into its own context risks being refused service | none known, if the delegation holds. `[proposed: #198]` |
 
 ---
@@ -1823,7 +1887,7 @@ end-to-end form of the same test, and these cases are its contract-level part.
 | 2h xvi | Option B: a receipt is refused (a carried frame under another key) (🌿, review on #199) | the slot is shown as stuck at once, never quiet; marks counting its stream report `result_gap` for it; the airings under the other key are inert | `[proposed: #199]` |
 | 2h xvii | Option B: the station's receipt carries a frame whose `expires_at − issued_at` exceeds the slot's TTL, or whose `expires_at` is past the slot's lifetime horizon (🌿, review on #199) | the receipt is refused; the slot stays `pending`, is shown as stuck at once, never quiet, and marks report `result_gap`; the slot never reads `published` | `[proposed: #199]` |
 | 2h xviii | Option B: an accept query after the horizon gets a reply that is not a valid accepted frame: a message claiming "no accept", signed or not; or a frame that fails the receipt check (another key, a bad signature, off the template, out of the TTL or horizon). Then a later query gets the valid frame (🌿, reviews on #199) | the first reply is no answer: no state change, the slot stays stuck, never `failed`, and the gap stays; the later valid frame passes the receipt check and publishes the slot, and the gap closes at the next counted airing. Arm: no valid frame comes before the horizon plus the TTL; the slot stays stuck, and its gap stays shown | `[proposed: #199]` |
-| 2h xix | The ingester holds the real first airing of a filled slot, and there is no later loop. Arm (a): the ingester crashes while the line is held. Arm (b): the slot classifies the airing as a result, and the ingester crashes before pushing the line. Arm (c): a line A is held, then a later line B is pushed, then the ingester crashes. Arm (d): A and B have the same heard time; A is held and B pushed; then it crashes. Arm (e): the ingester is down, before any recovery, past its freshness bound. Arm (f), the first line: the ingester starts and persists its first record, holds its first line, and crashes before any push. Arm (g): a line is acknowledged as pushed just before the crash but is not yet visible to queries at restart. Arm (h): a restarted ingester whose `run_id` sorts below the old run's, with a later start time. Arm (i): a restarted ingester whose clock puts its start time at or before the current record's `start_epoch_ms`. Arm (j): a healthy ingester that pushes nothing for many heartbeat intervals. Arm (k): the metric store acknowledges a line's push, and the ingester crashes before it writes the watermark record that advances past that line. Arm (l), the old `W` before the restart: the old run holds a line A heard at `t_A`, so its current record has `W = t_A`; it crashes; the new run starts at `t_s` > `t_A`. Arm (m): as (l), and the new run crashes after writing its first record and before its recovery closes; a third run starts. Arm (n), a clean restart: the old run held nothing and every line it heard was pushed and acknowledged; it stops, and the new run starts. Arm (o): as (l), and the new run crashes after its gap line is acknowledged and before it writes its `recovery_closed` record. Arm (p), the close visible before the gap: as (l), and the metric store acknowledges the gap line's push but does not yet show it to queries; a `recovery_closed` record written then would be visible first. Arm (q): as (p), and the read-back cannot run. Arm (r), an empty start read: stream `s` has never had an ingester; run R1 starts, reads nothing, writes its first record, which the metric store acknowledges but does not yet show to queries, hears A, the real first airing of a filled slot, and crashes holding A's line; run R2 starts less than one visibility bound after that acknowledgement, and its first read is empty (🕯 and 🌿, reviews on #199) | in arms (a), (b) and (e), the mark evaluator finds the watermark record older than its freshness bound, and every mark on the stream reads `store_unreachable`, never quiet, with nothing exported by the dead ingester; on restart the window opens at the run's `recovery_base`, inclusive, the `W` of the record that was current before the run's first record, and runs to the first successful recovery read; in (c), `W` is A's heard time, so A's frame identity `(key_id, epoch, stream, seq_A)` is not in the metric store and A is `mark_dropped`, while B's `(key_id, epoch, stream, seq_B)` is, and B stays counted once; in (d), `W` equals the shared heard time and is inclusive, A's frame identity is not in the metric store, so A is `mark_dropped`, and B's is, so B stays counted once: the tie is decided by frame identity, never by heard time; in (f), the next run's `recovery_base` is the crashed run's `W`, its start time, and the first line's frame identity is not in the metric store, and it is `mark_dropped`; in every arm a crash between a watermark record and its push loses no line; in (b), the store's class for the airing stays result and the airing is `mark_dropped` at the mark, covered by the gap and never also counted as a result; in (g), the recovery read waits out the visibility bound, finds the line, and it is counted once, and if it shows up only after the read it is counted once then and leaves the gap, never both; in (h), the new run's records are current, because `start_epoch_ms` orders before `run_id`; in (i), the ingester refuses to start, the old record ages, and marks read `store_unreachable`; in (j), each heartbeat writes a record with a new `write_seq`, so the watermark stays fresh and no mark reads `store_unreachable`; in (k), the current `W` is still at or before the line, the recovery read waits one full visibility bound from the recovery's own start, finds the line by its frame identity, and it is counted once; in (l), the new run reads the current record before writing its first, fixes `recovery_base = t_A` and carries it in its records, so its first record's `W = t_s` replaces nothing the window needs; the window opens at `t_A`, inclusive, A is not in the metric store and is `mark_dropped`, and every mark on the stream reads `store_unreachable` until the window's gap is acknowledged and the run writes a record without `recovery_base`; in (m), the third run reads the second run's record, which carries `recovery_base = t_A`, and fixes `t_A` again, never the second run's `W = t_s`, so the base has not moved forward and A is still `mark_dropped` and in the gap; in (n), the recovery read waits out the visibility bound and finds every line, the run has no submission outstanding, and the overlap query lists no slot, so the ingester writes `recovery_closed` with `no_gap`, every later record carries no `recovery_base`, its heartbeats stay fresh, and no mark reads `store_unreachable` after it (the same holds when the query lists only slots whose results marks have counted: the gap line is pushed and query-confirmed, names nothing marks lack, and the record follows); in (o), the current record still carries `recovery_base = t_A`, so the next run recovers again from `t_A`, and its gap line for the same window id replaces the first, so marks report one gap; in (p), the ingester's read-back does not find the gap line, so it writes no `recovery_closed`, the current record keeps `recovery_base = t_A`, and every mark on the stream reads `store_unreachable`; when a read-back returns that exact line, it writes `recovery_closed`, and marks go from `store_unreachable` to the gap with no quiet between; in (q), it waits one full visibility bound after the line's acknowledgement before writing `recovery_closed`, so the line is visible before the base is gone; in (r), R2 does not take the empty read as "no record": it re-reads one full visibility bound after its own start, before writing its first record, finds R1's record, and fixes `recovery_base` as R1's `W`, its start time; the window opens there, A is not in the metric store and is `mark_dropped`, the overlap query lists A's slot, and marks read `store_unreachable` and then one `result_gap` naming that `summons_id`; a start read that fails refuses the start; and in every arm each airing is either counted once by its store class or covered by a gap, never both; the lost airing is `mark_dropped`, never counted as a result and never content, with no lineage read; the overlap query lists the slot, and marks report one `result_gap` for the stream and window naming that `summons_id`; with no later loop the result is never counted and the gap stays. Ablation arms: the lost line treated as never heard, so no gap is shown and a mark reads quiet for a summons whose result was on air; in (l) or (m), the window opened at the current record's `W`, `t_s`, so A falls before it, the overlap query need not list its slot, and a mark reads quiet for it; in (n), the base dropped only once a `result_gap` is acknowledged, so with no gap it stays for ever and every mark on the stream reads `store_unreachable` for ever; in (p), `recovery_closed` written on the gap line's acknowledgement alone, so it becomes visible first, marks stop reading `store_unreachable` while the gap line is still invisible, and a mark reads quiet for a summons whose result was lost, however briefly; in (r), the empty first read taken at once as "no record", so R2 fixes no base, opens no window and pushes no gap line, R1's records are never current under R2's greater key, and a mark reads quiet for A for good; and, in (b) or (g), the airing counted as a result by its store class and also covered by the gap, so one airing is in two places; each fails the case | `[proposed: #199]` |
+| 2h xix | The ingester holds the real first airing of a filled slot, and there is no later loop. Arm (a): the ingester crashes while the line is held. Arm (b): the slot classifies the airing as a result, and the ingester crashes before pushing the line. Arm (c): a line A is held, then a later line B is pushed, then the ingester crashes. Arm (d): A and B have the same heard time; A is held and B pushed; then it crashes. Arm (e): the ingester is down, before any recovery, past its freshness bound. Arm (f), the first line: the ingester starts and persists its first record, holds its first line, and crashes before any push. Arm (g): a line is acknowledged as pushed just before the crash but is not yet visible to queries at restart. Arm (h): a restarted ingester whose `run_id` sorts below the old run's, with a later start time. Arm (i): a restarted ingester whose clock puts its start time at or before the current record's `start_epoch_ms`. Arm (j): a healthy ingester that pushes nothing for many heartbeat intervals. Arm (k): the metric store acknowledges a line's push, and the ingester crashes before it writes the watermark record that advances past that line. Arm (l), the old `W` before the restart: the old run holds a line A heard at `t_A`, so its current record has `W = t_A`; it crashes; the new run starts at `t_s` > `t_A`. Arm (m): as (l), and the new run crashes after writing its first record and before its recovery closes; a third run starts. Arm (n), a clean restart: the old run held nothing and every line it heard was pushed and acknowledged; it stops, and the new run starts. Arm (o): as (l), and the new run crashes after its gap line is acknowledged and before it writes its `recovery_closed` record. Arm (p), the close visible before the gap: as (l), and the metric store acknowledges the gap line's push but does not yet show it to queries; a `recovery_closed` record written then would be visible first. Arm (q): as (p), and the read-back cannot run. Arm (r), an empty start read: stream `s` has never had an ingester; run R1 starts, reads nothing, writes its first record, which the metric store acknowledges but does not yet show to queries, hears A, the real first airing of a filled slot, and crashes holding A's line; run R2 starts less than one visibility bound after that acknowledgement, and its first read is empty. Arm (s), a clock ahead: the ingester's clock runs ahead of the mark evaluator's by more than the declared skew allowance, and the ingester dies (🕯 and 🌿, reviews on #199) | in arms (a), (b) and (e), the mark evaluator finds the watermark record older than its freshness bound, and every mark on the stream reads `store_unreachable`, never quiet, with nothing exported by the dead ingester; on restart the window opens at the run's `recovery_base`, inclusive, the `W` of the record that was current before the run's first record, and runs to the first successful recovery read; in (c), `W` is A's heard time, so A's frame identity `(key_id, epoch, stream, seq_A)` is not in the metric store and A is `mark_dropped`, while B's `(key_id, epoch, stream, seq_B)` is, and B stays counted once; in (d), `W` equals the shared heard time and is inclusive, A's frame identity is not in the metric store, so A is `mark_dropped`, and B's is, so B stays counted once: the tie is decided by frame identity, never by heard time; in (f), the next run's `recovery_base` is the crashed run's `W`, its start time, and the first line's frame identity is not in the metric store, and it is `mark_dropped`; in every arm a crash between a watermark record and its push loses no line; in (b), the store's class for the airing stays result and the airing is `mark_dropped` at the mark, covered by the gap and never also counted as a result; in (g), the recovery read waits out the visibility bound, finds the line, and it is counted once, and if it shows up only after the read it is counted once then and leaves the gap, never both; in (h), the new run's records are current, because `start_epoch_ms` orders before `run_id`; in (i), the ingester refuses to start, the old record ages, and marks read `store_unreachable`; in (j), each heartbeat writes a record with a new `write_seq`, so the watermark stays fresh and no mark reads `store_unreachable`; in (k), the current `W` is still at or before the line, the recovery read waits one full visibility bound from the recovery's own start, finds the line by its frame identity, and it is counted once; in (l), the new run reads the current record before writing its first, fixes `recovery_base = t_A` and carries it in its records, so its first record's `W = t_s` replaces nothing the window needs; the window opens at `t_A`, inclusive, A is not in the metric store and is `mark_dropped`, and every mark on the stream reads `store_unreachable` until the run writes its `recovery_closed` record, after its gap line is query-confirmed (or with `no_gap`), and its later records carry no `recovery_base`; in (m), the third run reads the second run's record, which carries `recovery_base = t_A`, and fixes `t_A` again, never the second run's `W = t_s`, so the base has not moved forward and A is still `mark_dropped` and in the gap; in (n), the recovery read waits out the visibility bound and finds every line, the run has no submission outstanding, and the overlap query lists no slot, so the ingester writes `recovery_closed` with `no_gap`, every later record carries no `recovery_base`, its heartbeats stay fresh, and no mark reads `store_unreachable` after it (the same holds when the query lists only slots whose results marks have counted: the gap line is pushed and query-confirmed, names nothing marks lack, and the record follows); in (o), the current record still carries `recovery_base = t_A`, so the next run recovers again from `t_A`, and its gap line for the same window id replaces the first, so marks report one gap; in (p), the ingester's read-back does not find the gap line, so it writes no `recovery_closed`, the current record keeps `recovery_base = t_A`, and every mark on the stream reads `store_unreachable`; when a read-back returns that exact line, it writes `recovery_closed`, and marks go from `store_unreachable` to the gap with no quiet between; in (q), it waits one full visibility bound after the line's acknowledgement before writing `recovery_closed`, so the line is visible before the base is gone; in (r), R2 does not take the empty read as "no record": it re-reads one full visibility bound after its own start, before writing its first record, finds R1's record, and fixes `recovery_base` as R1's `W`, its start time; the window opens there, A is not in the metric store and is `mark_dropped`, the overlap query lists A's slot, and marks read `store_unreachable` and then one `result_gap` naming that `summons_id`; a start read that fails refuses the start; in (s), the evaluator reads the dead ingester's record, whose write time is ahead of its clock by more than the allowance, as stale, and every mark on the stream reads `store_unreachable`, never quiet; and in every arm each airing is either counted once by its store class or covered by a gap, never both; the lost airing is `mark_dropped`, never counted as a result and never content, with no lineage read; the overlap query lists the slot, and marks report one `result_gap` for the stream and window naming that `summons_id`; with no later loop the result is never counted and the gap stays. Ablation arms: the lost line treated as never heard, so no gap is shown and a mark reads quiet for a summons whose result was on air; in (l) or (m), the window opened at the current record's `W`, `t_s`, so A falls before it, the overlap query need not list its slot, and a mark reads quiet for it; in (n), the base dropped only once a `result_gap` is acknowledged, so with no gap it stays for ever and every mark on the stream reads `store_unreachable` for ever; in (p), `recovery_closed` written on the gap line's acknowledgement alone, so it becomes visible first, marks stop reading `store_unreachable` while the gap line is still invisible, and a mark reads quiet for a summons whose result was lost, however briefly; in (r), the empty first read taken at once as "no record", so R2 fixes no base, opens no window and pushes no gap line, R1's records are never current under R2's greater key, and a mark reads quiet for A for good; in (s), a write time from the future read as fresh, so a dead ingester's stream reads quiet for as long as its clock was ahead; and, in (b) or (g), the airing counted as a result by its store class and also covered by the gap, so one airing is in two places; each fails the case | `[proposed: #199]` |
 | 3 | An unauthorized invoker (unverified, over budget, or a heard item) | refused before any read; the read counter stays at zero | `[proposed: #199]` |
 | 4 | A revocation lands while the worker is queued; another lands mid-run | the queued worker makes no read; the running worker's next read is refused, and the run ends in a failure record | `[proposed: #199]` |
 | 5 | A run fails (worker error, deadline, budget) | a sung failure record through the slot, naming the reason | `[proposed: #199]` |
@@ -1844,12 +1908,12 @@ end-to-end form of the same test, and these cases are its contract-level part.
 | 10 i | The runner's attestation names a different artifact digest from `worker_artifact` (🌊, review on #199) | the success is refused; the slot fills `failed`, reason worker mismatch | `[proposed: #199]` |
 | 10 ii | No runner attestation; only the worker reports its version | refused as 10 i | `[proposed: #199]` |
 | 10 iii | An attestation from another summons or binding is replayed | refused as 10 i | `[proposed: #199]` |
-| 10 iv | The worker writes `worker`, `worker_version` or `worker_artifact` into its result | the result is refused (§2.2) | `[proposed: #199]` |
+| 10 iv | The worker writes `worker`, `worker_version` or `worker_artifact` into its result | the result is refused; the slot fills `failed`, reason refused result (§2.2, §5.2) | `[proposed: #199]` |
 | 10 v | A runner attestation signed by a key the fleet manifest lists as a station key (🌿, review on #199) | refused as 10 i: the slot fills `failed`, reason worker mismatch | `[proposed: #199]` |
 | 11 i | Vector 1 with its keys reordered and whitespace added (🌫, review on #199) | the binding is Vector 1's | `[proposed: #199]` |
 | 11 ii | A retry of Vector 1 with another `log_destination` and `attempt` | same binding; the retry gets the first receipt as a `duplicate`, never a `conflict` | `[proposed: #199]` |
 | 11 iii | Vector 1 with one change each: a record ref, the window, a `consent_ref`, `worker`, `worker_version`, `worker_artifact`, `deadline_ms`, `budget`, `retry`, `audience` | each gives another binding; a send under it is refused as a `conflict` | `[proposed: #199]` |
-| 11 iv | An envelope with a duplicate key, a key its schema version does not define, a fractional number, or an integer past 2^53 − 1 | refused at admission; no binding is computed; the read counter stays at zero | `[proposed: #199]` |
+| 11 iv | An envelope with a duplicate key, a key its schema version does not define, a fractional number, or an integer past 2^53 − 1 | refused at admission; the duplicate key is found in the envelope's bytes, before any parse (§5.3); no binding is computed; the read counter stays at zero. Ablation arm, the check made on a last-wins parse: the duplicate is not seen, which fails the case | `[proposed: #199]` |
 | 12 i | Two sources: source A under consent A and source B under consent B (🌫, review on #199) | each read is counted against its own entry; every read falls inside both its entry's scope and its consent's | `[proposed: #199]` |
 | 12 ii | Two sources, one entry missing its `consent_ref`, or carrying the other source's | refused at admission; the read counters for both sources stay at zero | `[proposed: #199]` |
 | 12 iii | A valid, broad consent, and a read for a record outside its entry's `records` or `window` | that read is refused; the counter for records outside the entry stays at zero; the run ends in a failure record, reason refused read | `[proposed: #199]` |
@@ -1857,7 +1921,7 @@ end-to-end form of the same test, and these cases are its contract-level part.
 | 13 i | A success sent after `deadline_ms` by the slot's clock, before the authority layer's deadline failure write | refused; the store fills the slot `failed`, reason deadline, in that write; the success gets that receipt marked `late`; the authority layer's later failure write gets it as a `duplicate`; nothing read is published | `[proposed: #199]` |
 | 13 ii | The same, with the runner's clock set behind the store's, so the runner believes it is in time | refused as 13 i: only the store's clock judges | `[proposed: #199]` |
 | 13 iii | A deadline failure sent before `deadline_ms` by the slot's clock | refused; the slot stays empty; a success before the deadline is still accepted | `[proposed: #199]` |
-| 14 i | A worker registered with `max_attempts: 2` fails twice with a worker error; its runner then tries a third attempt | the third attempt is refused, and a send carrying `attempt: 3` is refused and recorded; the slot fills `failed`, reason attempts, after the second; the second attempt started no sooner than `backoff_base_ms` after the first ended | `[proposed: #199]` |
+| 14 i | A worker registered with `max_attempts: 2` fails twice with a worker error; its runner then tries a third attempt | the slot fills `failed`, reason attempts, in the commit that records the second failed attempt; the runner starts no third attempt, and a send from an injected third one, carrying `attempt: 3` or `attempt: 2`, gets the slot's receipt as a `duplicate` and is recorded; the second attempt started no sooner than `backoff_base_ms` after the first ended | `[proposed: #199]` |
 | 14 ii | A worker registers `max_attempts: 4`, or `0`, or no backoff | refused at registration; a summons naming it is refused at admission; the read counter stays at zero | `[proposed: #199]` |
 | 14 iii | A summons whose attempts cannot fit its deadline (`deadline_ms − admitted_at_ms < A·w + b·(2^(A−1) − 1)`) | refused at admission | `[proposed: #199]` |
 | 14 iv | Option A: the running example (§2.4), with `result_bytes` 800 and the reference encoding the fixture fixes (🌿, re-review on #199) | refused at admission, because its largest inline item exceeds the 1 100-byte frame (§5.3); no summons issues; the read counter stays at zero | `[proposed: #199]` |
@@ -1868,10 +1932,12 @@ end-to-end form of the same test, and these cases are its contract-level part.
 | 16 i | A mark summons on one input key three times, and each summons fails with reason attempts | after the third, the input key is parked and a parked record is sung, naming the input key, the three `summons_id`s and who may release; the mark's fourth summons is refused at admission; the read counter stays at zero | `[proposed: #199]` |
 | 16 ii | Two of those three failures are reason revocation or cancelled | the input key is not parked | `[proposed: #199]` |
 | 16 iii | A release from the named releaser, then one from anyone else on another parked key | the first resets the count and the next summons is admitted; the second is refused and counted | `[proposed: #199]` |
+| 16 iv | A standing mark whose window advances at every firing, with one fixture record that makes the worker fail in every window; each summons fails with reason attempts (🌿, review on #199) | each summons has its own input key and none is parked; the ledger counts one failure against each key; the mark's summonses stop only at §3.1's per-kind budget, whose refusal is counted before any read | `[proposed: #199]` |
 | 17 i | Option B: a result whose inline item (lineage plus 800-byte summary as `body`) does not fit the 1 100-byte frame | the item's `body` carries the lineage alone and its `body_ref` names the whole result document; the item fits the 1 100-byte frame; a reader in the audience fetches the document, its digest matches, and its lineage equals `body` byte for byte; a reader that has not fetched the document reports no summary for the result. Under option A this input is 1c iv | `[proposed: #199]` |
 | 17 ii | Option B: the stored result document is altered (its summary, or its lineage so that it no longer equals `body`), or fetched by a reader outside the audience, or after the TTL | the reader refuses the altered bytes; the store refuses the other two | `[proposed: #199]` |
 | 17 iii | A by-reference item that does not fit the 1 100-byte frame with its lineage alone as `body` | the success is refused; the slot fills `failed`, reason oversize; nothing is truncated | `[proposed: #199]` |
 | 17 iv | Option B: an authority-layer fixture stamps an inconsistent item, and the worker's station signs it: its `body_ref` names a stored document by that document's true digest, but its `body` differs from the document's lineage by one byte (for example a re-serialised lineage). The item was published through the slot, and the fetching reader is in the audience and within the TTL, so no other refusal comes first. The fixture fixes an encoding that delimits the lineage inside the document (🌿, re-reviews on #199) | the reader's digest check passes, and the reader still refuses the document on §6.1's lineage rule and holds the item as no result. Ablation arm, the lineage check off: the reader accepts it | `[proposed: #199]` |
+| 17 v | A summons whose chain and sources make its lineage-only item exceed the 1 100-byte frame: the by-reference item with the longest `body_ref` the reference store declares, or its failure record (🌿, review on #199) | refused at admission, before any read; no slot is created; the read counter stays at zero. Ablation arm, the check off: the run fails oversize and no failure record fits the frame, so nothing terminal is sung, which fails the case | `[proposed: #199]` |
 
 Case 2's ablation arm exists to show which rule does the work. With exclusion on, the hop bound is never
 reached in that fixture. With it off, the hop bound alone cuts the cycle, later and at more cost.
@@ -1908,6 +1974,14 @@ Each names who should decide. Nothing here is decided by this draft.
   series can name the records it counted, which ingester stamps §3.1's identity labels, and how much of
   §6.3's second named loss (inputs or selector not the real ones) that closes (🪨, review on #199; 🌿,
   re-review on #199). Owner: the familiar sweep's owner, with 🪨 `[open: §9]`.
+  - **The `summons_id` label's cardinality** (🌿, review on #199). §3.1 makes `summons_id` a stream label, so
+    every result opens a Loki stream of its own: one per `(signer, summons_id)`, bounded only by §3.1's
+    per-kind budgets over the retention window. That is a high-cardinality label. Carried as structured
+    metadata instead, it would keep the streams few, but §3.1's selector rule could no longer use it: the
+    allow-list admits only stream-selector matchers, marks never filter on structured metadata (§6.1,
+    frame identity), and rule I1's qualifying matcher `summons_id=~".+"` is a stream-selector matcher. So
+    the choice is a high-cardinality label that keeps §3.1 as written, or structured metadata and a new
+    place to enforce rule I1. Until that is decided, §3.1 stands `[open: §9]`.
 - **Consent records.** How an issuer signs its record, where the map from a source to the actor with
   authority over it lives, and the grantee field's exact shape (§4.1; 🌊, review on #199). Owner: not yet
   named; 🌊 reviews `[open: §9]`.
@@ -1931,8 +2005,16 @@ Each names who should decide. Nothing here is decided by this draft.
   (🌿, review on #199). Also whether the summons authority layer that stamps lineage (§6.1)
   is the same component as RFC-0002's host daemon (#176 decision 2) (🌿, overclaim check on #199)
   `[open: §9]`.
+- **Lineage limits** (🌿, review on #199). The values of `H_max` (§6.3 rule 4), the maximum chain length
+  (rule 3) and the number of sources a summons may name, and any bound on the length of the ids and refs the
+  lineage carries. `H_max` is at most 15 if `hop` rides in RFC-0001's key 11 (where causality rides, below).
+  §6.1's admission check keeps every admitted summons's lineage inside the 1 100-byte frame whatever the
+  values are, so they trade how long a chain and how many sources a summons may have against how often that
+  check refuses. With §2.4's ids, one source and one chain entry already take 439 to 473 bytes (§5.3).
+  Owner: not yet named `[open: §9]`.
 - **Retry and parking defaults.** Each worker's `backoff_base_ms`, whether `N = 3` holds for every worker,
-  and who is named to release a parked input key, per worker (§5.2) `[open: §9]`.
+  and who is named to release a parked input key, per worker (§5.2), and whether to count failures per
+  `(worker, record ref)` as well, for a moving window (§5.2) `[open: §9]`.
 - **The relay bound `r`.** How long after `deadline_ms` the store and the station keep replaying and draining
   sends, which fixes the replay horizon and the slot's retention (§5.2) `[open: §9]`.
 - **The log whitelist.** The closed list of error classes and counters a log may carry (§2.2) `[open: §9]`.
@@ -1998,6 +2080,7 @@ Each names who should decide. Nothing here is decided by this draft.
 | 28 | 2026-11-29 | 🍃 | **🕯's** review on #199 at `a19ac0c1` (REQUEST_CHANGES on two recovery-state gaps; rev 27's findings closed), as text only. (1) `recovery_base` has a defined release. Recovery completes only when the ingester persists a watermark record carrying `recovery_closed` with the window's id (its stream and `recovery_base`). It writes that record only after the visibility wait and recovery read, after reconciling every submission it holds no answer for, and once the gap is settled: its gap line pushed and acknowledged by the metric store, or `no_gap` when the overlap query lists no slot. Later records carry no base. A crash before it re-runs recovery from the same base, and a re-run's gap line replaces the first. Case 2h xix gains arm (n), a clean restart with `no_gap`, and arm (o), a crash between the gap line and the record. (2) The submission log keeps the exact outstanding identities. Rev 27's bound `B` is renamed `U`, because `B` is the held-candidate byte bound. `U` is a count the ingester enforces by refusing to send. Each submission carries its outstanding set, and the store drops an entry only when a later submission's set no longer names it, or the closing read has reconciled it, never by `submit_seq` span. Case 2h xiv gains the early-lost-reply arm and a span-retention ablation. An answer received before the window was seen open stands. |
 | 29 | 2026-11-29 | 🍃 | **🕯's** review on #199 at `3528e9ca` (REQUEST_CHANGES on one ordering gap; rev 28's findings closed), as text only. The base can no longer vanish before the gap line is visible. An acknowledged push can precede query visibility, and the gap line and the watermark record are separate series, so `recovery_closed` on the acknowledgement alone could show first and give a transient false quiet. The ingester now writes `recovery_closed` after a gap line only once it has query-confirmed the exact line, read back by stream, window id and `run_id` through the path marks read. Only if the read-back cannot run does it wait one full visibility bound after the acknowledgement. The read-back is preferred because it is exact and assumes no timing. A `no_gap` close needs neither. Case 2h xix gains arm (p), the close visible before the gap, with the ack-alone ablation, and arm (q), the bound-wait fallback. |
 | 30 | 2026-11-29 | 🍃 | **🌿's** review on #199 at `d48319d8` (REQUEST_CHANGES on one blocker; everything else checked holds), as text only. (B1) An empty start read no longer means "no ingester run". A watermark record is a push, and an acknowledged push can be invisible to queries for up to one visibility bound. So a run that wrote its first record and crashed holding a line could be missed by a restart inside the bound, which would fix no base and give a permanent quiet. An empty answer now counts as empty only after one full visibility bound from the run's start: the run re-reads then, before its first write, and fixes `recovery_base` from any record that has appeared. A failed read refuses the start. A lagging read that is not empty needs no wait, since it can only widen the window. No new durable state, and no key use. Case 2h xix gains arm (r), with the take-empty-at-once ablation. |
+| 31 | 2026-11-29 | 🍃 | The follow-ups #206 collects after #199 merged at revision 30, as text only. (N1) A standing mark whose window moves gets a new input key at every firing, so parking catches only an identical input: §5.2 names that as a loss bounded by §3.1's budget and the mark's cooldown, §7's poison row is narrowed to match, case 16 iv tests it, and a per-record count is left to §9. (N2) The receipt gains `not_accepted` (an accept that cannot read consent state, or a commit that failed before visibility), `refused` (a cancel from anyone but the invoker) and `unconfirmed` (a fenced slot or a store in startup recovery). A worker that writes stamped fields now fills the slot `failed` with a reason of its own, refused result, on the closed list, never retried and never counted toward poison (case 10 iv). Conflict is gone from the poison list, since a conflict never fills a slot. (N3) `admitted_at_ms` is read from the slot's store's clock and recorded in the slot, so the admission inequality uses one clock and can be checked again; it is outside the binding, so Vector 1 is unchanged. The lineage's fit is now checked per summons at admission, under either option, for the by-reference item and the failure record, because a lineage that cannot fit would otherwise leave no failure record that fits either (case 17 v). `H_max`, the chain and source limits and any id-length bound get their own §9 entry, lineage limits. (N4) §7's quorum row names the unsigned manifest as a residual beside shared-uid custody. (N5) The store counts attempts from its own ledger and fills the slot `failed`, reason attempts, in the commit that records the last one, so a send past the bound is a `duplicate` and `attempt` decides nothing (case 14 i). (N6) Duplicate keys are found in the envelope's bytes, before any last-wins parse, by the authority layer (case 11 iv, with an ablation arm). (N7) §6.2's `[proposed: #168]` now cites RFC-0002 §3's intake and this RFC. (N8) §5.1 says a worker may need state across reads, not what a digester does; §2.4 says the `digest.*` refs schema is #198's (the vector's bytes are unchanged). (N9) The header pin is unchanged, and says every cited file is unchanged through `main` at `b7c540d`. (§9) The metric-inputs entry gains the `summons_id` label's cardinality: a high-cardinality stream label that keeps §3.1, or structured metadata and a new place to enforce rule I1. (Held nits) §3.1's selector bullet is split into one unit per rule (enforcement, outputs and diagnostics, label stamping, `summons_id` only on a result), and §2.2's two worker-field rules into two paragraphs, so a stripped-tag control on each fails the checker. §0.4's identity fields were re-checked by script against claim 1, §3.1 and §6.1, and are unchanged. Case 2h xix arm (l) now closes on the `recovery_closed` record, not on an acknowledgement. An ingester clock that runs ahead is covered twice: at a start it fails closed, and the mark evaluator reads a write time from the future, past the skew allowance, as stale (arm s). |
 
 ---
 
