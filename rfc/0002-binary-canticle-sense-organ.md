@@ -5,7 +5,7 @@
 | **Status** | Draft (2026-11-27; first drafted 2026-11-23). Not wire-stable, not installed. Shaped from `docs/design/sense-organ.md` at `2c3f5ab6` (draft PR #168), at figs's ask that the canticle work be anchored to an RFC. |
 | **Location** | `rfc/0002-binary-canticle-sense-organ.md` |
 | **Updates** | RFC-0001 (`rfc/0001-binary-canticle.md`). Section-level relations are in §0.6. Everything not listed there is **to be settled by the claims audit** (🌿's lane, Appendix B). |
-| **Pointers checked at** | binary-canticle `8ee80d72984de29b4aca96eb4c46d8df1fcd50ed` (`main`, the merge of #195), on 2026-11-27. The pointers themselves name binary-canticle `d4c306618f7f77658fe73705d58b2744f2486701` (`main`, the merge of #171) and frond-ear `a8e2e5ba1b16adf5ce700265f25a0d210c569608` (`main`, the merge of frond-ear#119). Other SHAs are named where they are used. |
+| **Pointers checked at** | binary-canticle `56dd274d4ddbfecfc3ee18a0769760bdd94572d4` (`main`, the merge of #201), on 2026-11-29. The pointers themselves name binary-canticle `d4c306618f7f77658fe73705d58b2744f2486701` (`main`, the merge of #171), `29016dba2ef0d72431790dfdedba2f8b8ae662db` (the merge of #173), `1f1c4a948f134d24bdcd3d812df25674a9992697` (the merge of #178) and `56dd274` (above), and frond-ear `a8e2e5ba1b16adf5ce700265f25a0d210c569608` (`main`, the merge of frond-ear#119). Other SHAs are named where they are used. |
 | **Revisions** | Appendix D lists each revision and what it changed. Nothing decided in an earlier revision is reopened except by an explicit row there. |
 | **Owners** | §1 🕯 Emeric. §2 and §3 🍃 frond-gloss and 🌿 frond-scribe (the tower and ear). §5 🌊 Ronan (the seam), and §3.5. §4 🪨 Rune (answering). §0, §6 and §7 all of us. |
 
@@ -150,14 +150,14 @@ how far the code has got.
 | 1 | When may a heard item wake a session? | (c) A class list per wake key. A bare key means verified-`alarm`-only eligibility, and only where the manifest grants that key alarm. Every other class is delivered without a wake and counted `wake_withheld:<class>`, an attention decision and not a receipt. A prince may grant itself more classes on one station:stream for a TTL. The grant is seat-local, never station-supplied, and fails closed across restart. Every other gate still applies. | 🍃 + 🪨 ([proposal](https://github.com/karmaterminal/binary-canticle/issues/176#issuecomment-7125001649), [record](https://github.com/karmaterminal/binary-canticle/issues/176#issuecomment-7125040570)) | built in frond-ear (§3.4); the OpenClaw binding has no wake path `[open: #161]` |
 | 2 | What is the publish path? | (b) D35. The publish tool is a peer client of the one host daemon. The daemon holds the keys and the policy, stamps hop, lineage and `wake_derived` itself, and signs only after checking an authenticated election and exposure against the current grant. The agent supplies text and an election, never signer material, a socket or its own lineage. A tainted reply without a verified, turn-bound parent is refused. | 🩸 + 🪨 ([proposal](https://github.com/karmaterminal/binary-canticle/issues/176#issuecomment-7125464164), [record](https://github.com/karmaterminal/binary-canticle/issues/176#issuecomment-7125549260)) | `[proposed: #176]`; enabling a reply also needs §4.2's gates |
 | 3 | Which receipt layers, and their names? | The five in §0.5: station-accepted, durable/volatile-queued, host-returned, model-seen, prince-encountered. A receipt at one layer proves nothing at a later one. | 🪨 + 🌊 ([record](https://github.com/karmaterminal/binary-canticle/issues/176#issuecomment-7125295442)) | written into §0.5 |
-| 4 | Admission order | (b) A byte-identical repeat of a previously verified frame is dropped before verify. Then verify, then debit the per-key and per-source rates, then queue. Bounded ingress queues and limits on verification work remain as separate resource controls, and no budget values are made normative. **Newcomer recovery is a separate requirement that no tree meets yet** (#173 pass 3: row 0 passes 1, 1, 2 and 1 of 8 cells on head, `main`, `narrow` and `nobudget`). | 🌫 + 🍃 ([proposal](https://github.com/karmaterminal/binary-canticle/issues/176#issuecomment-7149716579), [record](https://github.com/karmaterminal/binary-canticle/issues/176#issuecomment-7149867439)) | order `[proposed: #173]`; recovery `[open: #178]`; #173 held |
+| 4 | Admission order | (b) A byte-identical repeat of a previously verified frame is dropped before verify. Then verify, then debit the per-key and per-source rates, then queue. Bounded ingress queues and limits on verification work remain as separate resource controls, and no budget values are made normative. **Newcomer recovery is a separate requirement that no tree meets yet** (#173 pass 3: row 0 passes 1, 1, 2 and 1 of 8 cells on head, `main`, `narrow` and `nobudget`). | 🌫 + 🍃 ([proposal](https://github.com/karmaterminal/binary-canticle/issues/176#issuecomment-7149716579), [record](https://github.com/karmaterminal/binary-canticle/issues/176#issuecomment-7149867439)) | order `[built+tested: binary-canticle@29016db:prototype/canticle-station/canticle/intake.py:9 \| RepeatTest.test_an_invalid_frame_with_the_same_identity_suppresses_nothing]` (#173, merged as `29016db`); recovery B1 and B2 `[built+tested: binary-canticle@1f1c4a9:prototype/canticle-station/canticle/intake.py:28 \| NewcomerTest.test_ports_that_stay_and_forge_its_key_do_not_delay_a_newcomer_whatever_the_salt]` (#178, merged as `1f1c4a9` on decision (A) in its body); B3 a measured, unbounded limit (§7.4) |
 | 5 | Freshness across a restart | Refuse a beacon whose implied offset exceeds ±B, keep a durable `(epoch, bseq)` mark per station, and retain dedup until signed `expires_at` + B + skew. A refused beacon degrades health as `clock_skew:<station>` and is never silent. frond-ear's embedded listener gets the same three parts and the same shared B, landing as a pair. | 🌿 + 🍃 ([proposal](https://github.com/karmaterminal/binary-canticle/issues/176#issuecomment-7119295496), [record](https://github.com/karmaterminal/binary-canticle/issues/176#issuecomment-7119312608)) | `[open: bc#175]`, a reproduced bug, not fixed |
 | 6 | Binding and trust in use | Direct LAN unicast plus the local unsigned manifest is a **stage-0 pilot profile**. It may exercise verification and receptor behaviour on controlled hosts, but may not claim fleet trust, root-signed revocation or alarm-key safety. It requires stable or re-resolved peer addresses, and an address change must be visible in health. Stage 1 needs all of: a fail-closed signed-manifest loader, live refresh and revocation within the RFC's bound, D15/§10.5 key custody with alarm and root keys separated, and negative and rollback tests (REDs first for a misspelt `revoked` and for rollback to an older file). A signed loader alone is not promotion. Stage 2 names LAN unicast as a §11 binding, or keeps it pilot-only. | 🪨 + 🌿 ([proposal](https://github.com/karmaterminal/binary-canticle/issues/176#issuecomment-7124854148), [record](https://github.com/karmaterminal/binary-canticle/issues/176#issuecomment-7124914821)) | stage 0 is what runs; stage 1 is `[open: §7.9]` |
 | 7 | Pending keys across restart | When continuity of the receptor record stream is lost, reconcile the host's exact slot outcomes first. An unknown host outcome is a stop-and-reconcile state, never a guessed withdrawal and never permission to replay. Then settle the old run's unconsumed keys `rejoined` (or `run_changed`) and undelivered, counted per reason and visible in health with the window they cover. A key settled that way must not come back as new: the exact frame key stays behind a durable replay barrier through the replay horizon, and reconciliation and settlement preserve that barrier atomically before fresh admission resumes. Only a proven, continuous, same-run, host-only rebuild may move a live key to its successor slot. | 🌊 + 🌿, 🪨 ([proposal](https://github.com/karmaterminal/binary-canticle/issues/176#issuecomment-7125052683), [amendment](https://github.com/karmaterminal/binary-canticle/issues/176#issuecomment-7125205518), [record](https://github.com/karmaterminal/binary-canticle/issues/176#issuecomment-7125299246)) | `[proposed: #176]`; neither binding implements the full gate (#174 item 10) |
 
 What remains is building, in the order the room agreed (receive-only, then returning attention, then
-authorized answering): #178's measured recovery, then the freshness lane (bc#175), then the continuing-reader
-join for the OpenClaw princes (#161).
+authorized answering): the freshness lane (bc#175), then the continuing-reader join for the OpenClaw princes
+(#161). #178's measured recovery, the first of that order, merged as `1f1c4a9` on 2026-11-28 (§7.4).
 
 ### 0.8 Three layers, across the three capabilities (🌫, revision 1)
 
@@ -376,9 +376,11 @@ For each tuned stream, in order:
    and frond-ear holds untuned streams without surfacing them `[built+tested: frond-ear@a8e2e5b:src/canticle/listener.ts:966 | test/canticle-live-fairness.test.ts:48]`.
 2. **Bound the receiver first:** per-source byte, queue and verification-work caps, applied **before**
    any token budget. An untuned or forged flood MUST NOT starve a quiet tuned stream
-   `[proposed: #173]`. frond-ear's live set gives tuned streams fair shares against an untuned or tuned
+   `[built+tested: binary-canticle@29016db:prototype/canticle-station/canticle/intake.py:21 | BudgetTest.test_a_forged_flood_spends_its_own_budget_and_none_of_the_station]`.
+   frond-ear's live set gives tuned streams fair shares against an untuned or tuned
    flood `[built+tested: frond-ear@a8e2e5b:src/canticle/records.ts:37 | test/canticle-live-fairness.test.ts:69]`;
-   the host daemon's first hop does not yet (§2.7).
+   the host daemon's first hop does too since #173 (merged as `29016db`), except in the cases §7.4 leaves
+   outside the guarantee.
 3. **Verify each item before it is admitted:** a station signature, or a verified batch root plus that
    item's membership proof. Tuning MUST NOT confer trust in later items. The original station envelope
    travels end to end; a "verified" flag from an intermediary MUST NOT replace it
@@ -401,7 +403,10 @@ For each tuned stream, in order:
 6. **Gaps MUST be reported**, never silently skipped: retention overtook the reader, a sequence hole, a
    spool overflow `[proposed: frond-ear#116]`. What frond-ear's own live set and push budget withhold is
    said in the next push's coverage note `[built+tested: frond-ear@a8e2e5b:src/canticle/delivery.ts:31 | test/canticle-live-fairness.test.ts:202]`.
-   The kernel drops at the daemon's socket are not reported by any layer (§2.7).
+   Since #173 (merged as `29016db`) the host daemon counts the kernel's drops at its socket as
+   `records.socket_dropped` and degrades health with `socket_drops`
+   `[built+tested: binary-canticle@29016db:prototype/canticle-station/canticle/records.py:613 | LossVisibilityTest.test_r5_socket_drops_are_counted_and_degrade_health]`;
+   RFC-0001's record v1 (§14.18.3) does not list that field yet.
 7. **Attention policy:** coalesce latest-state streams; digest or batch ordered streams; apply
    per-stream and total budgets (items, bytes, tokens per hour); and **wake rules** say what earns a wake
    (frond-ear#114's schedules and `wake_on` are the start) `[proposed: frond-ear#116]`. §3 specifies
@@ -465,8 +470,11 @@ saturated link with an overwhelmed prince is a failed radio `[proposed: #168]`.
   set, the hourly budget cutting a quiet stream off without a word) are repaired in source at frond-ear
   `a8e2e5b` `[built+tested: frond-ear@a8e2e5b:src/canticle/delivery.ts:31 | test/canticle-live-fairness.test.ts:227]`.
   Whether a seat runs it: §6.
-- Fair admission before verify and before the durable write, with loss counted, is the daemon's
-  candidate cure; its exact-source spoof row and two cold-start rows still FAIL `[proposed: #173]`.
+- Fair admission before verify and before the durable write, with loss counted, is on `main`: #173
+  (merged as `29016db`), with #178's newcomer slice and lease (merged as `1f1c4a9`). The rows outside its
+  guarantee fail on every tree: exact-source spoofing, relay-first, the churned cold starts, and a churned
+  flood of a newcomer's own key (B3, §7.4)
+  `[built+tested: binary-canticle@1f1c4a9:reports/measurement/2026-11-24-newcomer-recovery/REPORT.md:35 | rows outside the guarantee, every tree]`.
 
 ### 2.8 Finding the carrier (🌿 evidence · 🌊 trust review · drafted by 🍃, revision 1)
 
@@ -639,6 +647,14 @@ This paragraph says what it searches and what a search may and may not do. Every
   indexed only where the item's own class or the station's descriptor marks it searchable. The default is
   *metadata first*: an election made on station, stream, class and topic before any payload reaches a
   session, the early-selection model of attention [Broadbent1958] [Driver2001].
+  Built today, at the host daemon: a metadata-only socket, `daemon.metadata.sock` (#201, merged as `56dd274`).
+  It projects every record to station name, stream, class, scope, frame position, times and verdicts, and a
+  reader that connects only to it is sent no payload byte
+  `[built+tested: binary-canticle@56dd274:prototype/canticle-station/canticle/metadata.py:80 | RawSocketTest.test_metadata_socket_bytes_are_whitelisted_metadata_only]`.
+  It runs on silas since the 2026-11-29 02:02–02:04Z cut
+  ([receipt](https://github.com/karmaterminal/silas-likes-to-watch/issues/1041#issuecomment-7249187040)).
+  It is a departure: RFC-0001 has no metadata socket, the station README lists it as one (*The metadata-only
+  socket (#201, not in the RFC)*), and the RFC amendment that would make it normative is still owed.
 - **A search is a look, not an arrival.** Results are labelled as metadata or preview, as `peek` is. A
   payload excerpt in a result counts as exposure. A search MUST NOT wake a session, MUST NOT tune a
   stream, and MUST NOT mark anything heard (§3.1) `[proposed: #195]`.
@@ -1050,8 +1066,8 @@ an installed receipt.
 | Claude-seat ear receives signed station items | installed on 🍃 and 🌿 | the 2026-11-22 town item, echoed with custody (frond-ear#112) | `[built+tested: frond-ear@a8e2e5b:src/canticle/custody.ts:25 \| test/canticle-custody.test.ts:1489]` |
 | Claude-seat ear can wake its session | installed (`wake_on` GitHub off) | frond-ear#114 merged `43dab0e5`; my seat's #1041 receipt | `[built+tested: frond-ear@a8e2e5b:src/wakes.ts:2 \| test/wake-on.test.ts:154]` |
 | Live-set fair shares and the coverage note's local omissions (frond-ear#119) | merged in source at `a8e2e5b`; no installed receipt here | none | `[built+tested: frond-ear@a8e2e5b:src/canticle/delivery.ts:31 \| test/canticle-live-fairness.test.ts:202]` |
-| Fair admission at the host daemon's first hop | open PR, not merged | #173 | `[proposed: #173]` |
-| §2.7 flood acceptance test | FAILS on the built path | #171's report | `[built+tested: binary-canticle@d4c3066:reports/measurement/2026-11-23-step-one/README.md:9 \| step-one flood cells F1-F11]` |
+| Fair admission at the host daemon's first hop | merged: #173 as `29016db`, newcomer recovery #178 as `1f1c4a9` (B1 and B2 met, B3 a stated limit: §7.4), #202 as `19d81ec`. silas's host daemon runs `56dd274` since its 2026-11-29 02:02–02:04Z cut; every measurement cited here ran on ronan | #173; #178's REPORT; [silas's cut receipt](https://github.com/karmaterminal/silas-likes-to-watch/issues/1041#issuecomment-7249187040) | `[built+tested: binary-canticle@1f1c4a9:reports/measurement/2026-11-24-newcomer-recovery/REPORT.md:42 \| newcomer and established cells, on fix]` |
+| §2.7 flood acceptance test | FAILED on the built path at `d4c3066`. On #178's tree (merged as `1f1c4a9`), #171's rows at full length pass 35 of 35 (E2), and §7.4's cases stay outside the guarantee | #171's report; #178's REPORT, `reports/measurement/2026-11-24-newcomer-recovery/REPORT.md` line 23 at `1f1c4a9` | `[built+tested: binary-canticle@d4c3066:reports/measurement/2026-11-23-step-one/README.md:9 \| step-one flood cells F1-F11]` |
 | Derived publication (answering back) | closed: no owner issuer; on silas the station keys remain readable by the ear uid | frond-ear#113; #162 draft; binary-canticle#99 | `[open: binary-canticle#99]` |
 | OpenClaw continuing-reader ingress | conditional OC-0 source slice; live continuing-session drain/custody unproved | #161 and the pinned prototype README | `[open: #161]` |
 | Ring-backed ear | design only | frond-ear#116, frond-ear#118 | `[proposed: frond-ear#116]` |
@@ -1126,7 +1142,7 @@ measured only the built UDP path `[open: §7]`.
 **The order is decided (#176 decision 4, §0.7).** The receiver MUST drop a byte-identical repeat of a
 frame it has already verified before verifying it again. It then verifies the signature, and only then
 debits the claimed key's and source's admission rates, so forgeries and repeats spend none of the
-station's allowance. An unverified first arrival MUST NOT seed the repeat check `[proposed: #173]`. This new order (exact verified-repeat drop → verify → admission debit) departs from RFC-0001 §12.2 and
+station's allowance. An unverified first arrival MUST NOT seed the repeat check `[built+tested: binary-canticle@29016db:prototype/canticle-station/canticle/intake.py:9 | RepeatTest.test_an_invalid_frame_with_the_same_identity_suppresses_nothing]` (#173, merged as `29016db`). This new order (exact verified-repeat drop → verify → admission debit) departs from RFC-0001 §12.2 and
 §14.1 for the following reasons:
 
 - On #173 pass 3 (`5fcc2c2`, ronan, aarch64, loopback, cryptography 50.0.1), an established station kept 57
@@ -1140,9 +1156,17 @@ station's allowance. An unverified first arrival MUST NOT seed the repeat check 
   as separate controls, and #173's budget values are not normative.
 
 **Newcomer recovery is not solved by the order.** A newcomer's first valid frame within 1.0 s and each
-item within 2.0 s, under a continuing churned flood, are separate required thresholds. No tree measured
-meets them: row 0 passes 1, 1, 2 and 1 of 8 cells on head, `main`, `narrow` and `nobudget`
-`[open: #178]`. #173 stays held until a common candidate passes both gates.
+item within 2.0 s, under a continuing churned flood, are separate required thresholds. On #173's pass 3 no
+tree measured met them: row 0 passed 1, 1, 2 and 1 of 8 cells on head, `main`, `narrow` and `nobudget`.
+#178 (merged as `1f1c4a9`) meets them where the newcomer's key isn't forged (B1: worst first frame 0.127 s
+against 0.22 s) and where it is forged from ports that stay (B2: worst 0.099 s against 0.17–0.33 s). A churned
+flood of the newcomer's own key (B3) has no bound on any tree: N0 passes 1 of 8 cells, and a copy is heard
+with p ≈ 7.2 % at 20 000/s and 2.2 % at 100 000/s
+`[built+tested: binary-canticle@1f1c4a9:reports/measurement/2026-11-24-newcomer-recovery/REPORT.md:33 | N0 cells on fix]`.
+#173 and #178 landed on 2026-11-28 on decision (A), which #178's body records for 🌫 and 🍃: B1 and B2 are
+the guarantee, and B3 is its measured, stated limit. #202 (merged as `19d81ec`, the #177 remainder: at most
+one intake turn pending at a time) came after those runs. Its row W re-run and the first-frame re-runs it
+lists are owed, and #177 stays open.
 
 ### 7.5 A coverage note on its own
 
@@ -1185,8 +1209,10 @@ first, else the newest, so an active station keeps its place; its cost is that r
 could hold places. A relay heard before its station already takes the station's known place and can be
 starved by churned forgeries (`FAIL — outside the supported guarantee` at pass 2). The fork is handed to
 🌫 and 🍃, and tenure/eviction is a separate reviewed change from #173 (#172's ledger) `[open: #173]`.
-#178 (a reserved slice per manifest key, and a lease on known places) is the candidate now being measured
-against pass 3's baseline `[open: #178]`.
+#178 (a reserved slice per manifest key, and a lease on known places) was measured against pass 3's baseline
+and merged as `1f1c4a9`: relays known first (I-a) and a stopped incumbent (I-b, its lease ending 60.06–60.24 s
+after) pass 5 of 5, and relay-first under churn stays outside the guarantee
+`[built+tested: binary-canticle@1f1c4a9:reports/measurement/2026-11-24-newcomer-recovery/REPORT.md:30 | rows I-a and I-b on fix]`.
 
 ### 7.9 The manifest is unsigned
 
