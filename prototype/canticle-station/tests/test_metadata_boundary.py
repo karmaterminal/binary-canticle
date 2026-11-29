@@ -14,11 +14,13 @@ import asyncio
 import io
 import json
 import os
+import random
 import socket
 import unittest
+from pathlib import Path
 from unittest import mock
 
-from canticle import runner
+from canticle import runner, wire
 from canticle.records import RECORD_V
 from canticle.tap import REQUEST, TapError, TapView, tap
 
@@ -240,6 +242,216 @@ class TapProcessBoundaryTest(MetadataBoundaryCase):
         self.assertIn("never falls back", err.detail)
         self.assertEqual(connects, 0, "no connection to the full socket")
         self.assertEqual(b"".join(seen), b"")
+
+
+class Capture:
+    """Every byte this process reads from any socket while active: what stream readers are fed, and what plain
+    ``socket.recv`` returns (a tap may read before it hands a socket to a stream reader)."""
+
+    def __init__(self):
+        self.seen = []
+        self._feed, self._recv = asyncio.StreamReader.feed_data, socket.socket.recv
+        cap = self
+
+        def feed(reader, data):
+            cap.seen.append(bytes(data))
+            return cap._feed(reader, data)
+
+        def recv(sock, *a, **kw):
+            data = cap._recv(sock, *a, **kw)
+            cap.seen.append(bytes(data))
+            return data
+
+        self._patches = [mock.patch.object(asyncio.StreamReader, "feed_data", feed),
+                         mock.patch.object(socket.socket, "recv", recv)]
+
+    def __enter__(self):
+        for p in self._patches:
+            p.start()
+        return self
+
+    def __exit__(self, *exc):
+        for p in self._patches:
+            p.stop()
+
+    @property
+    def data(self) -> bytes:
+        return b"".join(self.seen)
+
+
+class MisdirectedMetadataSocketTest(MetadataBoundaryCase):
+    """🌿's S4 on 05f098f: a --metadata-socket that is not a metadata socket must cost nothing. The tap requests nothing
+    until it has read a hello that says metadata_only, and refuses a path that is the full socket before connecting."""
+
+    def test_metadata_socket_aimed_at_the_full_socket_receives_no_payload(self):
+        """🌿's repro: --metadata-socket names daemon.sock (directly, and through a symlink). Exit 1, no snapshot
+        requested, no connection accepted, and no payload byte read."""
+        async def scenario(d, port):
+            self.payload(d, self.station())
+            link = os.path.join(self.dir, "elsewhere.sock")
+            os.symlink(d.cfg.socket_path, link)
+            errors = []
+            accepted = d.counts["accepted"]
+            with Capture() as cap:
+                for target in (d.cfg.socket_path, link):
+                    with self.assertRaises(TapError) as cm:
+                        await tap(d.cfg.socket_path, TapView(), io.StringIO(), as_json=True, metadata=True,
+                                  timeout_s=2, metadata_socket=target)
+                    errors.append(cm.exception)
+                await asyncio.sleep(0.3)
+            return errors, cap.data, d.counts["accepted"] - accepted, d.snapshots["requested"], self.kid(d)
+
+        (errors, data, accepted, requested, kid), _ = self.run_with(scenario)
+        self.assert_no_payload(data, kid, "bytes read with --metadata-socket aimed at the full socket")
+        self.assertEqual([e.code for e in errors], [1, 1])
+        self.assertEqual((accepted, requested), (0, 0))
+
+    def test_an_endpoint_whose_hello_is_not_metadata_gets_no_request(self):
+        """An endpoint at the metadata path that speaks record v1 (here a stand-in that pushes a full hello, landing
+        and a payload frame at once): the tap reads the hello line only, sends nothing, and exits 1."""
+        async def main():
+            d = os.path.join(self.dir, "fake")
+            os.mkdir(d, 0o700)
+            path = os.path.join(d, "daemon.metadata.sock")
+            inbound = bytearray()
+            lines = [{"v": RECORD_V, "type": "hello", "rec_seq": 1, "run": "ab", "join_snapshot": True},
+                     {"v": RECORD_V, "type": "landing_state", "rec_seq": 2, "run": "ab"},
+                     {"v": RECORD_V, "type": "frame", "rec_seq": 3, "run": "ab", "body": {"text": BODY},
+                      "purpose": PURPOSE}]
+            done = asyncio.Event()
+
+            async def serve(r, w):
+                w.write(b"".join(json.dumps(x).encode() + b"\n" for x in lines))
+                await w.drain()
+                try:
+                    while chunk := await asyncio.wait_for(r.read(65536), 2):
+                        inbound.extend(chunk)
+                except (asyncio.TimeoutError, ConnectionError):
+                    pass
+                w.close()
+                done.set()
+
+            server = await asyncio.start_unix_server(serve, path=path)
+            with Capture() as cap:
+                with self.assertRaises(TapError) as cm:
+                    await tap(os.path.join(d, "daemon.sock"), TapView(), io.StringIO(), as_json=True, metadata=True,
+                              timeout_s=2, metadata_socket=path)
+            await asyncio.wait_for(done.wait(), 5)
+            server.close()
+            return cm.exception, cap.data, bytes(inbound)
+
+        err, data, inbound = asyncio.run(main())
+        self.assertNotIn(MARK.encode(), data, "nothing past the hello line was read")
+        self.assertEqual(inbound, b"", "no request was sent")
+        self.assertEqual(err.code, 1)
+
+
+class HealthReasonsTest(MetadataBoundaryCase):
+    """🌿's S2: main added socket_drops and datagrams_refused; the metadata allowlist must pass every reason the
+    receptor can emit, by construction rather than by a copied list."""
+
+    REASONS = ["no_datagrams", "records_lost", "clock_skew", "socket_drops", "datagrams_refused"]
+
+    def test_every_health_reason_reaches_a_metadata_client(self):
+        async def scenario(d, port):
+            r, w = await asyncio.open_unix_connection(metadata_path(d))
+            w.write(REQUEST)
+            await w.drain()
+            buf = bytearray()
+            while b'"type":"snapshot_end"' not in buf:
+                buf.extend(await asyncio.wait_for(r.read(65536), 5))
+            d.emitter.emit("health", state="degraded", reasons=list(self.REASONS), last_datagram_at=None)
+            while b'"type":"health"' not in buf:
+                buf.extend(await asyncio.wait_for(r.read(65536), 5))
+            w.close()
+            return bytes(buf)
+
+        data, _ = self.run_with(scenario)
+        [health] = [json.loads(x) for x in data.splitlines() if b'"type":"health"' in x]
+        self.assertEqual((health["state"], health["reasons"]), ("degraded", self.REASONS))
+
+    def test_the_allowlist_holds_every_reason_records_emits(self):
+        """Every reason records.py appends is in the metadata allowlist, which is records.py's own set."""
+        import re
+        from canticle import metadata, records
+        src = Path(records.__file__).read_text()
+        emitted = set(re.findall(r'reasons\.append\("([a-z_]+)"\)', src))
+        self.assertGreaterEqual(emitted, set(self.REASONS))
+        self.assertLessEqual(emitted, set(metadata.HEALTH_REASONS))
+        self.assertIs(metadata.HEALTH_REASONS, records.HEALTH_REASONS)
+
+
+class MetadataCapTest(MetadataBoundaryCase):
+    def test_metadata_clients_do_not_lock_out_a_binding(self):
+        """🌿's S3: 16 metadata connections, then a full binding still connects and gets its bootstrap. A 17th metadata
+        connection is refused; the full socket's own cap is unchanged."""
+        async def scenario(d, port):
+            metas = [await asyncio.open_unix_connection(metadata_path(d)) for _ in range(16)]
+            await until(lambda: sum(p.metadata for p in d.peers) == 16, what="16 metadata peers")
+            full = await self.connect(d)
+            await until(lambda: len(full.lines) == 2, what="the binding's bootstrap")
+            extra_r, extra_w = await asyncio.open_unix_connection(metadata_path(d))
+            closed = await asyncio.wait_for(extra_r.read(), 5)
+            for _, w in metas + [(extra_r, extra_w)]:
+                w.close()
+            return [json.loads(x)["type"] for x in full.lines], closed, dict(d.counts)
+
+        (types, closed, counts), _ = self.run_with(scenario)
+        self.assertEqual(types, ["hello", "landing_state"])
+        self.assertEqual(closed, b"", "the 17th metadata connection is refused at accept")
+        self.assertEqual(counts["accepted"], 1)
+
+
+class RemovedStationTest(MetadataBoundaryCase):
+    def test_a_removed_stations_key_id_never_goes_out_as_its_name(self):
+        """🌿's S1: a station leaves the manifest; the next run's saved state still has it, and the listener names it
+        by its key id. On the metadata socket that name is null, never the key id (here one that starts with a
+        letter, so it passes the station-name grammar)."""
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from canticle.ids import key_id
+        from canticle.manifest import Manifest, StationEntry
+        from canticle.station import Station, StreamConfig
+        while True:
+            sk = Ed25519PrivateKey.generate()
+            kid = key_id(wire.public_key_bytes(sk)).hex()
+            if kid[0] in "abcdef":
+                break
+        other = Ed25519PrivateKey.generate()
+
+        def manifest(*entries):
+            Path(self.manifest).write_text(json.dumps(Manifest(list(entries)).to_json()))
+
+        manifest(StationEntry("leaver", wire.public_key_bytes(sk), frozenset({1}), ("chatter",)))
+
+        async def first(d, port):
+            st = Station(sk, [StreamConfig("chatter")], epoch=1, rng=random.Random(5), now_ms=runner.now_ms())
+            self.beacon(d, st)
+            self.sing(d, st, text="still here")
+
+        self.run_with(first)
+        manifest(StationEntry("stayer", wire.public_key_bytes(other), frozenset({1}), ("chatter",)))
+
+        async def second(d, port):
+            r, w = await asyncio.open_unix_connection(metadata_path(d))
+            w.write(REQUEST)
+            await w.drain()
+            buf = bytearray()
+            while b'"type":"snapshot_end"' not in buf:
+                buf.extend(await asyncio.wait_for(r.read(65536), 5))
+            d._call(d.receptor.tick, runner.now_ms() + 60_000)
+            try:
+                while True:
+                    buf.extend(await asyncio.wait_for(r.read(65536), 1))
+            except asyncio.TimeoutError:
+                pass
+            w.close()
+            return bytes(buf)
+
+        data, _ = self.run_with(second)
+        presence = [json.loads(x) for x in data.splitlines() if b'"type":"presence"' in x]
+        self.assertTrue(presence, "the removed station's presence row was sent")
+        self.assertNotIn(kid, data.decode(), "the removed station's key id went out")
+        self.assertEqual({p["station"]["name"] for p in presence}, {None})
 
 
 class ErrorEchoTest(unittest.TestCase):
