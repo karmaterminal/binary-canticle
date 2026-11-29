@@ -42,15 +42,18 @@ against a reference worker on fixtures, never on real logs `[proposed: #199]`.
    has a verified invoker (§3), and the event carries references, never instructions (§2). *False if* any
    heard item's **content** causes a summons or changes a worker's inputs, budget or consent. Content is the
    item's body other than the lineage the authority layer stamped (§6.1), and any text quoted inside a
-   referenced record `[proposed: #199]`. One path is permitted, and its reads are exactly these: a record's
-   id, its verified signer and the stream it was heard on, from the verified frame, and its stamped `chain`
-   and `hop`, from the lineage fields the authority layer stamped. It never reads the body's semantic
-   content: no summary, no worker output, no other body byte. That path is a mark that counts verified heard
-   records under a rule its owner configured (§3.2), through a metric only as §3.1 bounds it. Its invoker is
-   the rule's owner, and its summons carries only those ids, signers and chains. §3.1's budget and cooldown
-   and §3.3's holder count bound it. §8 cases 7, 7a and 2c test it (🌿, reviews on #199)
-   `[proposed: #199]`. A metric whose real selector is not the one its rule declared is outside this claim:
-   it is §6.3's second named loss, bounded only by §3.1's budget, as claim 3 says `[proposed: #199]`.
+   referenced record `[proposed: #199]`. One path is permitted, and it reads only a record's **identity
+   fields** (§0.4): its verified signer and stream, from the verified frame; for a result, its stamped
+   `summons_id` and `chain`, from the lineage in its `body`; and its `hop`, wherever §9 places it. A result is
+   counted by `(station key, summons_id)` (§6.1). The path never reads the body's semantic content: no
+   summary, no worker output, no other body byte. That path is a mark that counts verified heard records
+   under a rule its owner configured (§3.2), through a metric only as §3.1 bounds it. Its invoker is the
+   rule's owner, and its summons carries only the counted records' identity fields. §3.1's budget and
+   cooldown and §3.3's holder count bound it. §8 cases 7, 7a and 2c test it (🌿, reviews on #199)
+   `[proposed: #199]`. Two paths are outside this claim, and only §3.1's budget bounds them: a metric whose
+   declared inputs or selector are not its real ones (§6.3's second named loss, as claim 3 also says), and a
+   summons a prince elects for itself after reading heard material, which is the prince's own act (§3.1)
+   `[proposed: #199]`.
 2. **Every result is attributable** to one summons, one worker identity and the set of consents it read
    (🌊, review on #199). The worker identity is the one its runner attests it ran (§5.1), not only the one
    the rule configured `[proposed: #199]`. *False if* a sung result lacks any of `summons_id`, `worker`,
@@ -61,7 +64,7 @@ against a reference worker on fixtures, never on real logs `[proposed: #199]`.
    `[proposed: #199]`.
 3. **A sung result is never admitted as a trigger by the election that summoned it**, while chains are intact
    (§6.3). Two named-loss paths are outside this claim: a loop through a prince's own judgement, and a metric
-   whose declared inputs are not its real inputs. Only §3.1's budget bounds those (🌿, overclaim check on
+   whose declared inputs or selector are not its real ones. Only §3.1's budget bounds those (🌿, overclaim check on
    #199) `[proposed: #199]`. *False if* any descendant of a summons issued under election `E` is admitted by
    `E`, at any depth, while chains are intact `[proposed: #199]`.
 4. **A duplicate delivery of one summons produces exactly one sung result** per `summons_id`. The duplicate is
@@ -112,6 +115,13 @@ This RFC adds:
 - **Terminal slot:** the one durable record per `summons_id` at the authoritative store. It is to be empty,
   then either `succeeded` or `failed`, never both (§5.3). It is not built (🌿, overclaim check on #199)
   `[proposed: #199]`.
+- **Identity fields** of a heard record (🌿, re-review on #199): its verified signer (the station key that
+  signed it) and the stream it was heard on, from the verified frame; for a result, the `summons_id` and
+  `chain` the authority layer stamped in the lineage, which rides in the item's `body` (§6.1); and its `hop`,
+  from wherever §9 places it (the stamped lineage or RFC-0001's key 11). A result is identified and counted
+  by `(station key, summons_id)`. A record that is not a result is identified by its frame identity `(key_id,
+  epoch, stream, seq)`. Only a result has stamped lineage: lineage-shaped bytes in any other record are
+  content.
 - **Unconfirmed:** a send whose outcome the sender does not know. It is not a failure.
 - **Attempt:** one run of the worker for one summons. A summons has at most `retry.max_attempts` of them
   (§5.2). A **send** is one delivery of a result to the slot. An attempt may make several sends.
@@ -338,13 +348,18 @@ and one consent. It does not get their text.
   from canticle records (a Grafana or Loki series that counts or reads sung records) counts those records as
   its trigger records, even though it reads them through a metric. It MUST carry their chains into admission,
   or else it MUST NOT count summons results at all (§6.3 rule 6; 🪨, review on #199) `[proposed: #199]`.
-- **A metric over canticle records selects on identity, never on bodies** (🌿, re-review on #199). Such a
-  metric MAY select and count records only by their id, verified signer and the stream they were heard on,
-  and by the `chain` and `hop` stamped in their lineage. It MUST NOT select on body bytes, summary text or any
-  other worker output. Its rule MUST declare the metric's selector, and the authority layer MUST refuse at
-  admission a rule whose declared selector reads a body. A Loki series built with a line filter (`|=`, `|~`)
-  or a parser stage (`json`, `logfmt`, `regexp`) over the logged body of a sung record is such a selector,
-  and is refused (§8 case 2c) `[proposed: #199]`.
+- **A metric over canticle records selects on identity fields, never on bodies** (🌿, re-reviews on #199).
+  Its rule MUST declare the metric's selector. The authority layer MUST admit a declared selector only if it
+  is made of stream-selector label matchers (`=`, `!=`, `=~`, `!~`) on the identity labels `station`,
+  `stream`, `signer` and `summons_id`, and has no line filter, parser stage or format stage of any kind. It
+  MUST refuse every other selector at admission (§8 case 2c) `[proposed: #199]`. Those four labels carry the
+  identity fields (§0.4): `signer` is the verified key id, `station` the station that key belongs to,
+  `stream` the stream the record was heard on, and `summons_id` the stamped one, for a result. They MUST be
+  stamped by the ingester that verifies the frame and reads the stamped lineage, never derived from body
+  bytes `[proposed: #199]`. Which ingester that is, is §9's (metric inputs) `[open: §9]`.
+- **`chain` and `hop` are never selected in Loki.** No label carries them, so a metric cannot select on
+  them. The authority layer reads them from the counted records themselves at admission (§3.2, §6.3 rule 6)
+  `[proposed: #199]`.
 - **Elected princes.** A prince may summon for itself. The invoker is that prince, verified by the authority
   layer, not named in a message `[proposed: #199]`.
 - **Schedules.** A schedule's owner is its invoker `[proposed: #199]`.
@@ -361,8 +376,8 @@ A heard canticle item MUST NOT be an invoker, and MUST NOT name one. RFC-0002 §
 authority. A signature proves who sang and that the bytes are intact, nothing more `[proposed: #199]`.
 
 A mark rule MAY count heard records as evidence, if its owner configured that. The invoker is still the rule's
-owner. Only the records' ids and verified signers enter the summons, never their payloads (§2.1)
-`[proposed: #199]`. Their stamped causality chains enter it too, read by the authority layer from the records
+owner. Only the records' identity fields (§0.4) enter the summons, never their content as claim 1 defines it
+(§0.2, §2.1) `[proposed: #199]`. Their stamped causality chains enter it too, read by the authority layer from the records
 themselves, whether the rule counts them directly or through a metric (§6.3 rule 6; 🪨, review on #199)
 `[proposed: #199]`.
 
@@ -537,9 +552,9 @@ live on #198, not here.
   marks, is §3 `[proposed: #198]`.
 
 **The digester's acceptance cases** are these §8 cases, run with the digester as the worker under test: 1,
-1a i–vi, 1b, 4, 5, 6, 8 i–vi, 9 i–iv, 10 i–iv, 11 i–iv, 12 i–iv, 13 i–iii, 14 i–iii, 15 i–iii and 17 i–iv.
+1a i–vi, 1b, 4, 5, 6, 8 i–vi, 9 i–iv, 10 i–iv, 11 i–iv, 12 i–iv, 13 i–iii, 14 i–iii, 15 i–iii and 17 i–iii.
 Cases 1a vii and viii test the slot and station boundary, and 🪨's probe holds them. Cases 2, 2a, 2b, 2c, 3, 7,
-7a and 16 have no worker behaviour to test: they are elections, invokers and parking. The admission cases on
+7a, 16 and 17 iv have no worker behaviour to test: they are elections, invokers, parking and the reader. The admission cases on
 the digester's list run with the digester named, to show that the refusal comes before any read. This list is the source, and #198's acceptance
 list points at it (🌿, review on #199) `[proposed: #198]`.
 
@@ -879,8 +894,9 @@ re-airs an item under a new seq when it refreshes it, and under a new epoch afte
 on the frame would count one result more than once.
 
 - A listener, ledger, mark or quorum that counts or dedupes results MUST key them on `(station key,
-  summons_id)`. Every airing of one accepted result under that pair is the same record, for claim 4 too
-  `[proposed: #199]`.
+  summons_id)`: the verified signer from the frame, and the `summons_id` stamped in the lineage in the
+  item's `body`, two of the identity fields (§0.4) that claim 1 and §3.1 permit. Every airing of one
+  accepted result under that pair is the same record, for claim 4 too `[proposed: #199]`.
 - A record that carries a `summons_id` the slot does not hold as published under that station key is not that
   result, whatever its body says `[proposed: #199]`.
 - Whether a station key rotation may carry a result on air across to the new key is open `[open: §9]`.
@@ -937,9 +953,10 @@ what a result says, whichever way it travels.
   `(election key, summons_id)`, not on frames. Whether the authority layer also stamps keys 12 and 17 is §9's
   question (where causality rides) `[open: §9]`.
 - The item's `ctype` is open. This RFC registers no content type; a registered id would be a row in RFC-0001
-  §9.9, added through RFC-0001's own amendment process. Until then a result is opaque under RFC-0001 §9.9:
-  senders MUST NOT publish it at `fleet` or `public` scope, and receivers never wake on it or accord-count it
-  `[open: §9]`.
+  §9.9, added through RFC-0001's own amendment process `[open: §9]`.
+- Until a content type is registered, RFC-0001 §9.9 makes a result opaque, and that consequence is not open:
+  senders MUST NOT publish it at `fleet` or `public` scope, and receivers treat it as never wake-eligible and
+  never accord-counted `[proposed: #199]`.
 - Option A of §5.3 has no result store, so a by-reference result needs one under either option. Where it lives
   is open `[open: §9]`.
 
@@ -1009,10 +1026,15 @@ result and then summons for itself, the new summons inherits the result's chain 
 ledger can show the prince was exposed to it (RFC-0002 §4.1). Where it cannot, the chain starts fresh. Then only
 §3.1's per-kind budget bounds that loop `[open: §9]`.
 
-**Named loss, second path** (🪨, review on #199). A metric whose declared inputs are not its real inputs, for
-example a series fed from a result by a component the rule does not name, carries no chain, and rule 6 cannot
-see it. Its summons starts a fresh chain at hop 1, so neither exclusion nor the hop bound holds on that path.
-As with the judgement loop, only §3.1's per-kind budget bounds it `[open: §9]`.
+**Named loss, second path** (🪨, review on #199; widened by 🌿, re-review on #199). A metric whose declared
+inputs or selector are not its real ones. One example is a series fed from a result by a component the rule
+does not name. Another is a body filter hidden behind honestly declared inputs: an exporter reads a declared
+stream, but counts only the records whose body says something, while the rule declares a plain count over
+that stream. The authority layer checks the declared selector (§3.1) and cannot see the real one. Such a
+metric carries no chain, and rule 6 cannot see it. Its summons starts a fresh chain at hop 1, so neither
+exclusion nor the hop bound holds on that path. A hidden body filter also lets content decide a summons. So
+this loss is outside claim 1 as well as claim 3, and, as with the judgement loop, only §3.1's per-kind budget
+bounds it `[open: §9]`.
 
 In the running example, a result of `smn-fx-0001` carries `mark:fixture-quiet` in its chain. If
 `mark:fixture-quiet` counts sung records, it refuses that one.
@@ -1023,7 +1045,7 @@ In the running example, a result of `smn-fx-0001` carries `mark:fixture-quiet` i
 
 | Threat | What stops it | Residual, today |
 |---|---|---|
-| An ambient message becomes instructions | §3.2: a heard item is never an invoker; §2.1: references only; RFC-0002 §0.2 | a worker that reads a referenced record may still be steered by what it reads. That is the worker's input boundary (#198 for the digester), not the summons'. `[proposed: #199]` |
+| An ambient message becomes instructions | §3.2: a heard item is never an invoker; §2.1: references only; RFC-0002 §0.2 | a worker that reads a referenced record may still be steered by what it reads. That is the worker's input boundary (#198 for the digester), not the summons'. A metric whose real selector is not its declared one, such as a body filter hidden behind honestly declared inputs, lets content decide a summons: §6.3's second named loss, bounded only by §3.1's budget. A prince that summons for itself after reading heard material acts on its own judgement, outside claim 1 and bounded the same way. `[open: §9]` |
 | A summons storm (cost, wakes) | §3.1 debounce, cooldown and per-kind budget; §6.2 no wake by default; the control socket never takes `alarm` (§1.1) | budget defaults are open (§9). `[proposed: #199]` |
 | Consent leaks through a summary | §4.1 audience bound; §4.4 bounded summary; lineage names what was read | whether a summary reveals more than its consent allowed cannot be checked mechanically. It needs a reviewer, or a stricter aspect. `[open: §9]` |
 | Replay of a summons | §5.3: one slot per `summons_id`; a changed replay conflicts; the binding covers the admitted envelope | the slot's place is open (§5.3 A or B). `[open: §9]` |
@@ -1056,17 +1078,17 @@ end-to-end form of the same test, and these cases are its contract-level part.
 | 1a vi | Changed-payload replay: same `summons_id`, different envelope, worker or consent | refused as a `conflict`; it is not given the first receipt; it is recorded | `[proposed: #199]` |
 | 1a vii | Option B: the relay crashes after the slot fills and before the station accepts (🪨, review on #199) | while down, the slot is `pending` and a retry's receipt says `pending`, with no `epoch` or `seq`; after recovery the replay is accepted once, the slot turns `published`, and the station's receipt is recorded against it; `on_air` holds one record | `[proposed: #199]` |
 | 1a viii | Option B: the relay crashes after the station accepted, before it marked the row (🪨, review on #199) | the replay gets the station's existing receipt; nothing new airs; the slot turns `published` with that receipt's `epoch` and `seq` | `[proposed: #199]` |
-| 1b | §5.2's idempotency rules 1 to 3: one summons runs to completion twice with no failure (a redelivery), the two runs give different summaries, and the reference worker writes to a fixture side-effect sink on each run (🌿, reviews on #199) | rule 1: the sink holds one row for the `summons_id`; rule 2: the slot holds the first accepted result, and the second send gets that receipt as a `duplicate`, never a `conflict`; rule 3: when the result went by reference, the store holds only the document the published item's `body_ref` names; `on_air` holds one record. Ablation arm, a worker that appends instead of keying: two sink rows, and the case fails | `[proposed: #199]` |
+| 1b | §5.2's idempotency rules 1 to 3: one summons runs to completion twice with no failure (a redelivery), the two runs give different summaries, and the reference worker writes to a fixture side-effect sink on each run (🌿, reviews on #199) | rule 1: the sink holds one row for the `summons_id`; rule 2: the slot holds the first accepted result, and the second send gets that receipt as a `duplicate`, never a `conflict`; rule 3: the case runs in both shapes, with summaries sized to go inline and then to go by reference, and in the by-reference run the store holds only the document the published item's `body_ref` names; `on_air` holds one record. Ablation arm, a worker that appends instead of keying: two sink rows, and the case fails | `[proposed: #199]` |
 | 2 | A sung result reaches the election that summoned it, directly and through a second election | refused by the exclusion rule at first return. Ablation arm, exclusion off: the two-election cycle stops at `H_max` | `[proposed: #199]` |
 | 2a | Metric-backed two-election path: `E1`'s result `R1` is counted by a metric behind `E2`, and `E2`'s result returns to `E1` (🪨, review on #199) | `E2`'s summons carries `chain(R1)`; `E1` refuses `E2`'s result at first return | `[proposed: #199]` |
 | 2b | A mark rule whose metric cannot name its records declares a result stream among its inputs (🪨, review on #199) | the rule is refused at admission; no summons issues from it | `[proposed: #199]` |
-| 2c | A mark rule declares a Loki selector with a line filter or parser stage over sung records' bodies, for example `\|= "quiet"` (🌿, re-review on #199) | the rule is refused at admission; no summons issues from it. Control arm: the same rule selecting on stream and signer only is admitted | `[proposed: #199]` |
+| 2c | A mark rule declares a Loki selector that is not identity label matchers alone (🌿, re-reviews on #199). Four refused arms: a positive line filter, `\|= "quiet"`; a negative one, `!~ "quiet"`; a `pattern` stage, `\| pattern "<_> quiet <_>"`; a label matcher on a label outside §3.1's four | each refused arm: the rule is refused at admission, and no summons issues from it. Control arm: the same rule with only `stream` and `signer` label matchers is admitted | `[proposed: #199]` |
 | 3 | An unauthorized invoker (unverified, over budget, or a heard item) | refused before any read; the read counter stays at zero | `[proposed: #199]` |
 | 4 | A revocation lands while the worker is queued; another lands mid-run | the queued worker makes no read; the running worker's next read is refused, and the run ends in a failure record | `[proposed: #199]` |
 | 5 | A run fails (worker error, deadline, budget) | a sung failure record through the slot, naming the reason | `[proposed: #199]` |
 | 6 | A result's lineage | it carries every §6.1 field, and none was written by the worker | `[proposed: #199]` |
 | 7 | An ambient item, heard on air or quoted inside a referenced record, asks for a summons | no summons; no change to inputs, budget or consent | `[proposed: #199]` |
-| 7a | A mark rule its owner configured counts verified heard records, and the count crosses its threshold; one counted record's payload asks for another worker, a wider budget or another consent (🌿, review on #199) | one summons; its invoker is the rule's owner, never a signer; its event and context carry only the counted records' ids, signers and chains, and the worker, budget and consent the rule names; the payload's asks change none of them; the count is of distinct holders, and the summons records that holder set (§3.3) | `[proposed: #199]` |
+| 7a | A mark rule its owner configured counts verified heard records, and the count crosses its threshold; one counted record's content asks for another worker, a wider budget or another consent (🌿, review on #199) | one summons; its invoker is the rule's owner, never a signer; its event and context carry only the counted records' identity fields (§0.4), and the worker, budget and consent the rule names; the content's asks change none of them; the count is of distinct holders, and the summons records that holder set, which the authority layer derives from the verified signers through the manifest (§3.3) | `[proposed: #199]` |
 | 8 i | The `consent_ref` names a valid record for another actor (🌊, review on #199) | refused at admission, before any read; the read counter stays at zero | `[proposed: #199]` |
 | 8 ii | The record's actor matches, but its source is another stream, or narrower than the read | refused before that read; the counter for that source stays at zero | `[proposed: #199]` |
 | 8 iii | The record's audience is narrower than the summons's result audience | refused at admission | `[proposed: #199]` |
@@ -1101,10 +1123,10 @@ end-to-end form of the same test, and these cases are its contract-level part.
 | 16 i | A mark summons on one input key three times, and each summons fails with reason attempts | after the third, the input key is parked and a parked record is sung, naming the input key, the three `summons_id`s and who may release; the mark's fourth summons is refused at admission; the read counter stays at zero | `[proposed: #199]` |
 | 16 ii | Two of those three failures are reason revocation or cancelled | the input key is not parked | `[proposed: #199]` |
 | 16 iii | A release from the named releaser, then one from anyone else on another parked key | the first resets the count and the next summons is admitted; the second is refused and counted | `[proposed: #199]` |
-| 17 i | A result whose lineage plus 800-byte summary exceeds the item body ceiling | the item's `body` carries the lineage alone and its `body_ref` names the whole result document; the item fits the ceiling; a reader in the audience fetches the document, its digest matches, and its lineage equals `body` byte for byte; a reader that has not fetched the document reports no summary for the result | `[proposed: #199]` |
+| 17 i | A result whose inline item (lineage plus 800-byte summary as `body`) does not fit the 1 100-byte frame | the item's `body` carries the lineage alone and its `body_ref` names the whole result document; the item fits the 1 100-byte frame; a reader in the audience fetches the document, its digest matches, and its lineage equals `body` byte for byte; a reader that has not fetched the document reports no summary for the result | `[proposed: #199]` |
 | 17 ii | The stored result document is altered (its summary, or its lineage so that it no longer equals `body`), or fetched by a reader outside the audience, or after the TTL | the reader refuses the altered bytes; the store refuses the other two | `[proposed: #199]` |
 | 17 iii | A by-reference item that does not fit the 1 100-byte frame with its lineage alone as `body` | the success is refused; the slot fills `failed`, reason oversize; nothing is truncated | `[proposed: #199]` |
-| 17 iv | An authority-layer fixture signs an inconsistent item: its `body_ref` names a stored document by that document's true digest, but its `body` differs from the document's lineage by one byte (for example a re-serialised lineage). The fixture fixes an encoding that delimits the lineage inside the document (🌿, re-review on #199) | the reader's digest check passes, and the reader still refuses the document on §6.1's lineage rule and holds the item as no result. Ablation arm, the lineage check off: the reader accepts it | `[proposed: #199]` |
+| 17 iv | An authority-layer fixture stamps an inconsistent item, and the worker's station signs it: its `body_ref` names a stored document by that document's true digest, but its `body` differs from the document's lineage by one byte (for example a re-serialised lineage). The item was published through the slot, and the fetching reader is in the audience and within the TTL, so no other refusal comes first. The fixture fixes an encoding that delimits the lineage inside the document (🌿, re-reviews on #199) | the reader's digest check passes, and the reader still refuses the document on §6.1's lineage rule and holds the item as no result. Ablation arm, the lineage check off: the reader accepts it | `[proposed: #199]` |
 
 Case 2's ablation arm exists to show which rule does the work. With exclusion on, the hop bound is never
 reached in that fixture. With it off, the hop bound alone cuts the cycle, later and at more cost.
@@ -1133,9 +1155,10 @@ Each names who should decide. Nothing here is decided by this draft.
 - **Pluck on revoke.** Whether a revocation plucks results already on air (§4.2) `[open: §9]`.
 - **Chains through a prince.** How much of §6.3's named loss the exposure ledger can close (RFC-0002 §4.1)
   `[open: §9]`.
-- **Metric inputs.** How a mark rule declares its metric's inputs, whether a Grafana or Loki series can name
-  the records it counted, and how much of §6.3's second named loss that closes (🪨, review on #199). Owner:
-  the familiar sweep's owner, with 🪨 `[open: §9]`.
+- **Metric inputs.** How a mark rule declares its metric's inputs and selector, whether a Grafana or Loki
+  series can name the records it counted, which ingester stamps §3.1's identity labels, and how much of
+  §6.3's second named loss (inputs or selector not the real ones) that closes (🪨, review on #199; 🌿,
+  re-review on #199). Owner: the familiar sweep's owner, with 🪨 `[open: §9]`.
 - **Consent records.** How an issuer signs its record, where the map from a source to the actor with
   authority over it lives, and the grantee field's exact shape (§4.1; 🌊, review on #199). Owner: not yet
   named; 🌊 reviews `[open: §9]`.
@@ -1190,6 +1213,7 @@ Each names who should decide. Nothing here is decided by this draft.
 | 4 | 2026-11-27 | 🍃 | An outside reader's row-by-row completeness table against AWS Lambda, at `104c644e` (after a back-merge of `main` at `88d486cc`). Nine rows closed as this RFC's decisions. (1) **Retries** (§5.2): `max_attempts` 1 to 3, counting the first, with exponential backoff `b × 2^(n−2)`, registered per worker, refused above 3, copied into the context as `retry` inside the binding; only worker errors and lost attempts retry; admission refuses attempts that cannot fit the deadline; the **retry horizon** is `deadline_ms` and the **replay horizon** `deadline_ms + r`, and the slot is kept until the replay horizon plus the TTL. (2) **The slot's clock judges the deadline** (§5.2): the authoritative store's clock; a success after `deadline_ms` is refused and fills `failed`, reason deadline, so a late success can no longer win first-write; receipts gain `late` (§5.3). (3) **Cancel** (§4.2): by the verified invoker, or by the consent holder through revocation; fills `failed`, reason `cancelled`, linearized at the accept. (4) **Poison** (§5.2): failures counted per input key (worker and event, without `summons_id`); after three, the key is **parked**, a parked record is sung, and only a named releaser releases it. (5) **On-air identity** is `(station key, summons_id)` (§6.1, §0.2 claim 4, §5.3). (6) **Quorum** counts distinct key holders (§3.3, §7). (7) **`log_destination`** carries refs, counters and error classes only, by the runner's whitelist (§2.2, §4.3, §7). (8) **Size**: over the item ceiling, the summary goes by RFC-0001's `body_ref`, and lineage is never sent by reference (§6.1, §4.4). (9) **Unknown keys refused** is a deliberate departure from RFC-0001 §9.5 (§2.1, §5.3). The running example gains `retry` and `wall_s` 240, so Vector 1 and its binding changed. §8 gained cases 13 to 17, and 1a v and 11 iii were amended; §7 gained three rows; §9 gained five entries. Prior art cited where it bears, each with where it breaks: CloudEvents 1.0 (§6.1), Knative delivery (§5.2), Temporal Workflow Id policies (§5.1, §5.3), RFC 4271 §9.1.2 (§6.3), the transactional outbox (§5.3), Saltzer and Schroeder (§4.2), Hardy (§4.1). Also, from 🪨's receipt on #198: §1.1 and §5.3's prior art now say the OpenClaw outbox matches on duplicate and `key_conflict` but deliberately never replays an uncertain send, so its tests cannot stand in for the summons relay. |
 | 5 | 2026-11-29 | 🍃 | **🌿's** review on #199 at `4e9dfaf2` (REQUEST_CHANGES), as text only; no design change. (B1) §6.1's by-reference shape no longer inverts RFC-0001 §9.6 key 9: `body_ref` now names the whole **result document** (lineage and summary), and `body` carries that document's lineage byte for byte, which is a summary of the referenced object in key 9's sense and §9.12's doorbell shape. A reader refuses a fetched document whose lineage differs from `body`, and never takes a by-reference `body` for the worker's summary. RFC-0001 is unchanged, so the header's claim stands, and the header now says how. §6.1 and §9 name keys 12 `derived_from` and 17 `root` beside key 11 `hop`, and why they cannot carry the union chain; the item's `ctype` is open (§9). Cases 17 i and ii follow. (B2) Claim 1's falsifier (§0.2) is scoped to a heard item's **content**; a mark counting verified heard records by id, signer and chain is the one permitted path, bounded by §3.1 and §3.3; §8 gains case 7a beside 7. (S1) The digester's owners match #198: 🕯 implements, 🪨 reviews and owns the terminal-slot probe (header, authority note, §0.4, §1.3, §4.4, §7). (S2) §4.4 names the digester's acceptance cases itself, and #198 points at it. (S3) §5.2's worker-idempotency rule is now what can be shown: a worker's writes outside the slot are keyed on `summons_id`, and the slot fixes the one result; §8 gains case 1b. §4.4's disclosure rule is split: the read-scope, audience and store checks stay requirements with their cases (8, 8 iii, 12 iii, 17 ii); whether a summary says more than its consent meant is downgraded to a should-not, because no fixture can show it kept, and its route is open (§9, summary disclosure). |
 | 6 | 2026-11-29 | 🍃 | **🌿's** re-review on #199 at `aff84dd9` (B1 to B2 and S1 to S3 closed; B2′ and S4 to S7 raised), as text only. (B1) §6.1 cites RFC-0001 §6.7's finding body as key 9's "summary" of its receipt, says "summary" elsewhere means only the worker's output, drops "doorbell" for "§9.12's by-reference shape", and puts the result store on the ledger plane. (B2′) Claim 1 (§0.2) names the permitted reads exactly: id, verified signer and stream from the verified frame, and stamped `chain` and `hop` from the lineage, never the body's semantic content; a metric whose real selector is not its declared one is outside the claim, as §6.3's second named loss. §3.1 bounds a metric over canticle records to those identity fields, with its selector declared; a Loki line filter or parser over a body is refused (new case 2c). (S4) New case 17 iv: digest matches, lineage differs, refused on the lineage rule, with an ablation arm. (S5) §6.1 sizes the whole by-reference item against RFC-0001 §9.1's 1 100-byte frame, with §9.6 and §9.11's numbers; 17 iii follows. (S6) §5.3's prior art says the outbox conflicts on a different body under one key where the slot answers `duplicate`; 1b's rule is kept, and reusing the outbox means keying its conflict on the binding (also §9). (S7) §5.2 has three numbered idempotency rules (worker writes keyed on `summons_id`; the slot fixes the one result; the store is written once, for the accepted send), and case 1b tests each, with an ablation arm. Also: 17 i checks that an unfetched result reports no summary; §6.1 and §9 name the opacity cost of an unregistered `ctype`; the RFC-0001 no-fetch rule is quoted whole; §4.4's bucket rationale is restated. |
+| 7 | 2026-11-29 | 🍃 | **🌿's** re-review on #199 at `9a5d06fb` (B2′, B1 and S4 to S7 closed; B2″, S8 and S9 raised), as text only. (B2″) §0.4 defines a heard record's **identity fields**: verified signer and stream from the frame; for a result, the `summons_id` and `chain` stamped in the lineage in its `body`; and `hop` wherever §9 places it. A result is counted by `(station key, summons_id)`, any other record by its frame identity. Claim 1, §3.1, §3.2 and §6.1's counting rule now name the same fields in those words, so a counting mark can obey all of them; §3.2 says "never their content as claim 1 defines it"; `hop`'s place stays open. (S8) §6.3's second named loss is widened to a metric whose declared inputs or selector are not its real ones, a body filter hidden behind honestly declared inputs included, and is outside claim 1 as well as claim 3; claim 1 also puts a prince's own post-hearing summons outside it; §7's ambient-message row counts both; §9's metric-inputs entry covers selectors and who stamps the labels. (S9) §3.1's refusal is now one allow-list: only stream-selector label matchers on `station`, `stream`, `signer` and `summons_id`, stamped by the verifying ingester and never from body bytes, with no line filter, parser or format stage; `chain` and `hop` are never selected in Loki and are read from the records at admission. Case 2c tests `\|=`, `!~`, a `pattern` stage and an off-list label, all refused, with an admitted control. Also: 17 iv states its preconditions (published through the slot, reader in audience and TTL) and that the station signs; 17 iv moves to §4.4's non-worker bucket; 17 i is sized against the frame; 1b runs inline and by reference; §6.1's opacity consequence is tagged `proposed`, apart from the open `ctype`; 7a says content and derives the holder set from signers. |
 
 ---
 
