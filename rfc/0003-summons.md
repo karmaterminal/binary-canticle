@@ -40,12 +40,17 @@ against a reference worker on fixtures, never on real logs `[proposed: #199]`.
 
 1. **No ambient message becomes executable.** Heard material is never authority (RFC-0002 §0.2). A summons
    has a verified invoker (§3), and the event carries references, never instructions (§2). *False if* any
-   heard item's **content** (its payload, or text quoted inside a referenced record) causes a summons or
-   changes a worker's inputs, budget or consent `[proposed: #199]`. One path is permitted, and it reads no
-   content: a mark that counts verified heard records by id, signer and chain, under a rule its owner
-   configured (§3.2). Its invoker is the rule's owner, and its summons carries only those ids, signers and
-   chains. §3.1's budget and cooldown and §3.3's holder count bound it. §8 cases 7 and 7a test both sides
-   (🌿, review on #199) `[proposed: #199]`.
+   heard item's **content** causes a summons or changes a worker's inputs, budget or consent. Content is the
+   item's body other than the lineage the authority layer stamped (§6.1), and any text quoted inside a
+   referenced record `[proposed: #199]`. One path is permitted, and its reads are exactly these: a record's
+   id, its verified signer and the stream it was heard on, from the verified frame, and its stamped `chain`
+   and `hop`, from the lineage fields the authority layer stamped. It never reads the body's semantic
+   content: no summary, no worker output, no other body byte. That path is a mark that counts verified heard
+   records under a rule its owner configured (§3.2), through a metric only as §3.1 bounds it. Its invoker is
+   the rule's owner, and its summons carries only those ids, signers and chains. §3.1's budget and cooldown
+   and §3.3's holder count bound it. §8 cases 7, 7a and 2c test it (🌿, reviews on #199)
+   `[proposed: #199]`. A metric whose real selector is not the one its rule declared is outside this claim:
+   it is §6.3's second named loss, bounded only by §3.1's budget, as claim 3 says `[proposed: #199]`.
 2. **Every result is attributable** to one summons, one worker identity and the set of consents it read
    (🌊, review on #199). The worker identity is the one its runner attests it ran (§5.1), not only the one
    the rule configured `[proposed: #199]`. *False if* a sung result lacks any of `summons_id`, `worker`,
@@ -333,6 +338,13 @@ and one consent. It does not get their text.
   from canticle records (a Grafana or Loki series that counts or reads sung records) counts those records as
   its trigger records, even though it reads them through a metric. It MUST carry their chains into admission,
   or else it MUST NOT count summons results at all (§6.3 rule 6; 🪨, review on #199) `[proposed: #199]`.
+- **A metric over canticle records selects on identity, never on bodies** (🌿, re-review on #199). Such a
+  metric MAY select and count records only by their id, verified signer and the stream they were heard on,
+  and by the `chain` and `hop` stamped in their lineage. It MUST NOT select on body bytes, summary text or any
+  other worker output. Its rule MUST declare the metric's selector, and the authority layer MUST refuse at
+  admission a rule whose declared selector reads a body. A Loki series built with a line filter (`|=`, `|~`)
+  or a parser stage (`json`, `logfmt`, `regexp`) over the logged body of a sung record is such a selector,
+  and is refused (§8 case 2c) `[proposed: #199]`.
 - **Elected princes.** A prince may summon for itself. The invoker is that prince, verified by the authority
   layer, not named in a message `[proposed: #199]`.
 - **Schedules.** A schedule's owner is its invoker `[proposed: #199]`.
@@ -525,9 +537,10 @@ live on #198, not here.
   marks, is §3 `[proposed: #198]`.
 
 **The digester's acceptance cases** are these §8 cases, run with the digester as the worker under test: 1,
-1a i–vi, 1b, 4, 5, 6, 8 i–vi, 9 i–iv, 10 i–iv, 11 i–iv, 12 i–iv, 13 i–iii, 14 i–iii, 15 i–iii and 17 i–iii.
-Cases 1a vii and viii test the slot and station boundary, and 🪨's probe holds them. Cases 2, 2a, 2b, 3, 7, 7a
-and 16 test elections, admission and parking, which are the authority layer's work, not the worker's. This list is the source, and #198's acceptance
+1a i–vi, 1b, 4, 5, 6, 8 i–vi, 9 i–iv, 10 i–iv, 11 i–iv, 12 i–iv, 13 i–iii, 14 i–iii, 15 i–iii and 17 i–iv.
+Cases 1a vii and viii test the slot and station boundary, and 🪨's probe holds them. Cases 2, 2a, 2b, 2c, 3, 7,
+7a and 16 have no worker behaviour to test: they are elections, invokers and parking. The admission cases on
+the digester's list run with the digester named, to show that the refusal comes before any read. This list is the source, and #198's acceptance
 list points at it (🌿, review on #199) `[proposed: #198]`.
 
 ---
@@ -569,12 +582,16 @@ is the slot's natural carrier, but only under the policies §5.3's prior art nam
   Lambda multiple times because the queue itself is eventually consistent" [AWS-AsyncErrors]. A standing rule
   that reads a stream has the same property: event source mappings "process each event at least once"
   [AWS-ESM]. A worker's output need not repeat: a summarizer that calls a model gives a different summary on
-  each run. So the one result is §5.3's slot's work. Every same-binding send after the first gets the first
-  receipt as a `duplicate`, whatever its body says. What a worker owes is narrower: every write it makes
-  outside the slot (a scratch store, a cache, a ledger row, a call to another service that records) MUST be
-  keyed on `summons_id`, so that a second run of one summons adds no second effect (🌿, review on #199). §8
-  case 1b shows it: two complete runs of one summons with different summaries, read afterwards at the slot,
-  the result store and a fixture side-effect sink `[proposed: #199]`.
+  each run. So the one result is the slot's work, and the worker owes less (🌿, reviews on #199). The
+  **idempotency rules**, which §8 case 1b tests:
+  1. Every write a worker makes outside the slot (a scratch store, a cache, a ledger row, a call to another
+     service that records) MUST be keyed on `summons_id`, so that a second run of one summons adds no second
+     effect `[proposed: #199]`.
+  2. The slot MUST fix the one result. The first accepted send fills it, and every later send under the same
+     binding gets that receipt as a `duplicate`, whatever its body says. Only a changed binding is a
+     `conflict` (§5.3) `[proposed: #199]`.
+  3. The authority layer MUST write a by-reference result document to the result store only for the send the
+     slot accepted, keyed on `summons_id`, once (§6.1) `[proposed: #199]`.
 - A retry MUST NOT mint new evidence. It carries the same `summons_id` and binding, and its result MUST be the
   same slot's result (§5.3) `[proposed: #199]`.
 - **A failed summons goes to a destination**: a sung failure record on the worker's station, naming the
@@ -784,9 +801,10 @@ carries a second attribute beside its state.
 **Prior art.** The nearest built piece is the OpenClaw binding's outbox (§1.1, bc#97). Exactly where it
 matches, and where it does not (🪨, receipt on #198):
 
-- **It matches on duplicates and conflicts.** A repeat with the same key and content returns the existing row
-  with `duplicate: true`, and a reused key with other content is refused as `key_conflict`. Those are this
-  section's same-receipt and changed-replay rules, for one binding
+- **It matches on duplicates, and on conflicts only where the content is the binding.** A repeat with the
+  same key and content returns the existing row with `duplicate: true`, and a reused key with other content is
+  refused as `key_conflict`. Those are this section's same-receipt and changed-replay rules where the key's
+  content is the binding
   `[built+tested: binary-canticle@8ee80d7:prototype/openclaw-canticle/src/outbox.ts:237 | prototype/openclaw-canticle/test/outbound.test.ts:89]`.
 - **It matches on one half of send-then-timeout.** A send with no complete reply is `unknown`, never failed
   `[built+tested: binary-canticle@8ee80d7:prototype/openclaw-canticle/src/outbox.ts:147 | prototype/openclaw-canticle/test/outbound.test.ts:346]`.
@@ -796,6 +814,10 @@ matches, and where it does not (🪨, receipt on #198):
   only under the station's conditional accept on `summons_id` and binding. So the outbox's green tests prove
   its at-most-once contract, and they cannot stand in for the relay's replay, for case 1a vii or viii, or for
   liveness. The relay needs its own replay, under that accept `[proposed: #199]`.
+- **It does not match where a result's body differs under one binding** (🌿, re-review on #199). The outbox
+  compares the body's digest under a key, so two sends with different summaries are a `key_conflict` there.
+  Here they are a `duplicate` (§5.2 idempotency rule 2, §8 case 1b). This RFC keeps 1b's rule. Reusing the
+  outbox under option B means keying its conflict on the binding, never on the body `[proposed: #199]`.
 - It is local to one binding, not an authoritative slot, and it has no terminal failure state. Whether the slot
   reuses it (option B's store, extended with a replay it does not have today) or only aligns with its
   duplicate and conflict semantics is open (🌿, overclaim check on #199) `[open: §9]`.
@@ -868,40 +890,56 @@ take two events with the same pair as duplicates [CloudEvents-1.0]. **Where it b
 uniqueness to its producers and lets consumers assume it. Here the pair is enforced at the slot before the
 station signs (§5.3), and `source` is a verified signing key, not an unsigned URI-reference.
 
-**Size: over budget, by reference.** An item body has a ceiling of about 980 bytes (RFC-0001 §9.6). An 800-byte
+**Size: over budget, by reference.** A frame has a ceiling of 1 100 bytes (RFC-0001 §9.1), which leaves an item
+body about 980 bytes at most (RFC-0001 §9.6, §9.11). An 800-byte
 summary (`budget.result_bytes`) plus its lineage (a binding, an artifact digest, one `consent_ref` per source and
 a causality chain) can exceed it.
 
 The **result document** is the lineage and the summary together, as the authority layer stamps them. It is
 what a result says, whichever way it travels.
 
-- The authority layer MUST measure the item it would sign. If the result document fits the ceiling, it goes
-  inline as the item's `body`, and the item has no `body_ref` `[proposed: #199]`.
+- The authority layer MUST measure the item it would sign. If the item with the result document inline as
+  its `body` fits the frame ceiling, it goes inline, and the item has no `body_ref` `[proposed: #199]`.
 - If it does not fit, the result MUST travel **by reference**, in the shape RFC-0001 already defines for large
   content, unchanged (🌿, review on #199). The item's `body_ref` (RFC-0001 §9.6 key 9: a URL, the SHA-256 of
   the result document's bytes, and their size) points at the whole result document, kept in the result store.
   The item's `body` carries the document's lineage, byte for byte as it appears in the document, and no
-  summary text. That lineage is a summary of the referenced object in the sense of §9.6 key 9 ("If `body` is
-  also present, `body` is a summary"): a shorter account of the object, taken exactly from it. This is §9.12's
-  doorbell, "optionally with a short summary `body`" `[proposed: #199]`.
+  summary text. RFC-0001 uses key 9's "summary" for any shorter account of the referenced object carried in
+  `body`, not only prose: a finding's typed body is "then its summary" of the receipt its `body_ref` names
+  (RFC-0001 §6.7). Here that account is the result document's lineage, and elsewhere in this RFC "summary"
+  means only the worker's output (🌿, re-review on #199). This is §9.12's by-reference shape
+  `[proposed: #199]`.
 - A reader MUST NOT treat the `body` of a by-reference result as the worker's summary. The summary is only in
   the referenced document `[proposed: #199]`.
+- The result store holds content on RFC-0001's ledger plane, as key 9 says ("Content on the ledger plane").
+  The serving rule below is an access rule over it. The authority layer MUST write a result document to the
+  store only for the send the slot accepted, keyed on `summons_id`, and only once (§5.2 idempotency rule 3)
+  `[proposed: #199]`.
 - The result store MUST serve the result document only to a reader inside the result's audience, only while
   the result is live (its TTL; retention past it is §9's question), and only as the bytes the digest names. A
-  reader that fetches it MUST verify the digest, and MUST refuse a document whose lineage differs from the
-  item's `body` by a byte `[proposed: #199]`.
+  reader that fetches it MUST verify the digest, and MUST then refuse, as no result, a document whose lineage
+  differs from the item's `body` by a byte, even when the digest matches (§8 case 17 iv) `[proposed: #199]`.
 - By reference does not lift `budget.result_bytes`. The summary stays within it `[proposed: #199]`.
-- **Lineage is never sent only by reference.** An election must read a record's chain to apply §6.3, and
-  RFC-0001 §9.6 forbids fetching a `body_ref` as a side effect of landing, so the chain rides on air in `body`.
-  §6.3 rule 3's maximum chain length, and the number of sources a summons may name, MUST be set so that the
-  lineage alone fits the ceiling. A lineage that does not fit is never truncated: the success is refused, and
-  the slot fills `failed`, reason oversize `[proposed: #199]`.
+- **Lineage is never sent only by reference.** An election must read a record's chain to apply §6.3, and a
+  fetch is a separate, tainted act: "Receivers MUST NOT fetch a `body_ref` on a session's behalf as a side
+  effect of landing" (RFC-0001 §9.6, §14.12). So the chain rides on air in `body` `[proposed: #199]`.
+- **The by-reference item must fit the frame, not only its lineage** (🌿, re-review on #199). A canonical
+  frame is at most 1 100 bytes (RFC-0001 §9.1): 12 bytes of header and 64 of signature (§9.11), core keys of
+  about 50 bytes, the `body_ref` at 45 to 240 bytes (§9.6 key 9), a string `ctype` up to 66 bytes, and keys 12
+  and 17, if stamped, up to 118 and 30 bytes (§9.6). The 980-byte body of §9.11 is what is left with core
+  keys only, a registered `ctype` and no `body_ref`. §6.3 rule 3's maximum chain length, and the number of
+  sources a summons may name, MUST be set so that the whole by-reference item (the lineage as `body`, its
+  `body_ref`, and every other key the authority layer stamps) encodes to at most 1 100 bytes. A by-reference
+  item that does not fit is never truncated: the success is refused, and the slot fills `failed`, reason
+  oversize `[proposed: #199]`.
 - RFC-0001's own lineage keys cannot carry this chain. Key 12 `derived_from` holds at most four frame tuples,
   and key 17 `root` holds one, while §6.3's chain is the union of every trigger record's chain, keyed on
   `(election key, summons_id)`, not on frames. Whether the authority layer also stamps keys 12 and 17 is §9's
   question (where causality rides) `[open: §9]`.
 - The item's `ctype` is open. This RFC registers no content type; a registered id would be a row in RFC-0001
-  §9.9, added through RFC-0001's own amendment process `[open: §9]`.
+  §9.9, added through RFC-0001's own amendment process. Until then a result is opaque under RFC-0001 §9.9:
+  senders MUST NOT publish it at `fleet` or `public` scope, and receivers never wake on it or accord-count it
+  `[open: §9]`.
 - Option A of §5.3 has no result store, so a by-reference result needs one under either option. Where it lives
   is open `[open: §9]`.
 
@@ -1018,10 +1056,11 @@ end-to-end form of the same test, and these cases are its contract-level part.
 | 1a vi | Changed-payload replay: same `summons_id`, different envelope, worker or consent | refused as a `conflict`; it is not given the first receipt; it is recorded | `[proposed: #199]` |
 | 1a vii | Option B: the relay crashes after the slot fills and before the station accepts (🪨, review on #199) | while down, the slot is `pending` and a retry's receipt says `pending`, with no `epoch` or `seq`; after recovery the replay is accepted once, the slot turns `published`, and the station's receipt is recorded against it; `on_air` holds one record | `[proposed: #199]` |
 | 1a viii | Option B: the relay crashes after the station accepted, before it marked the row (🪨, review on #199) | the replay gets the station's existing receipt; nothing new airs; the slot turns `published` with that receipt's `epoch` and `seq` | `[proposed: #199]` |
-| 1b | One summons runs to completion twice with no failure (a redelivery), and the two runs give different summaries; the reference worker writes one row per run to a fixture side-effect sink (🌿, review on #199) | the slot holds the first accepted result; the second send gets that receipt as a `duplicate`, never a `conflict`; the result store holds only the summary the published result's digest names; the sink holds one row for the `summons_id`; `on_air` holds one record | `[proposed: #199]` |
+| 1b | §5.2's idempotency rules 1 to 3: one summons runs to completion twice with no failure (a redelivery), the two runs give different summaries, and the reference worker writes to a fixture side-effect sink on each run (🌿, reviews on #199) | rule 1: the sink holds one row for the `summons_id`; rule 2: the slot holds the first accepted result, and the second send gets that receipt as a `duplicate`, never a `conflict`; rule 3: when the result went by reference, the store holds only the document the published item's `body_ref` names; `on_air` holds one record. Ablation arm, a worker that appends instead of keying: two sink rows, and the case fails | `[proposed: #199]` |
 | 2 | A sung result reaches the election that summoned it, directly and through a second election | refused by the exclusion rule at first return. Ablation arm, exclusion off: the two-election cycle stops at `H_max` | `[proposed: #199]` |
 | 2a | Metric-backed two-election path: `E1`'s result `R1` is counted by a metric behind `E2`, and `E2`'s result returns to `E1` (🪨, review on #199) | `E2`'s summons carries `chain(R1)`; `E1` refuses `E2`'s result at first return | `[proposed: #199]` |
 | 2b | A mark rule whose metric cannot name its records declares a result stream among its inputs (🪨, review on #199) | the rule is refused at admission; no summons issues from it | `[proposed: #199]` |
+| 2c | A mark rule declares a Loki selector with a line filter or parser stage over sung records' bodies, for example `\|= "quiet"` (🌿, re-review on #199) | the rule is refused at admission; no summons issues from it. Control arm: the same rule selecting on stream and signer only is admitted | `[proposed: #199]` |
 | 3 | An unauthorized invoker (unverified, over budget, or a heard item) | refused before any read; the read counter stays at zero | `[proposed: #199]` |
 | 4 | A revocation lands while the worker is queued; another lands mid-run | the queued worker makes no read; the running worker's next read is refused, and the run ends in a failure record | `[proposed: #199]` |
 | 5 | A run fails (worker error, deadline, budget) | a sung failure record through the slot, naming the reason | `[proposed: #199]` |
@@ -1062,9 +1101,10 @@ end-to-end form of the same test, and these cases are its contract-level part.
 | 16 i | A mark summons on one input key three times, and each summons fails with reason attempts | after the third, the input key is parked and a parked record is sung, naming the input key, the three `summons_id`s and who may release; the mark's fourth summons is refused at admission; the read counter stays at zero | `[proposed: #199]` |
 | 16 ii | Two of those three failures are reason revocation or cancelled | the input key is not parked | `[proposed: #199]` |
 | 16 iii | A release from the named releaser, then one from anyone else on another parked key | the first resets the count and the next summons is admitted; the second is refused and counted | `[proposed: #199]` |
-| 17 i | A result whose lineage plus 800-byte summary exceeds the item body ceiling | the item's `body` carries the lineage alone and its `body_ref` names the whole result document; the item fits the ceiling; a reader in the audience fetches the document, its digest matches, and its lineage equals `body` byte for byte | `[proposed: #199]` |
+| 17 i | A result whose lineage plus 800-byte summary exceeds the item body ceiling | the item's `body` carries the lineage alone and its `body_ref` names the whole result document; the item fits the ceiling; a reader in the audience fetches the document, its digest matches, and its lineage equals `body` byte for byte; a reader that has not fetched the document reports no summary for the result | `[proposed: #199]` |
 | 17 ii | The stored result document is altered (its summary, or its lineage so that it no longer equals `body`), or fetched by a reader outside the audience, or after the TTL | the reader refuses the altered bytes; the store refuses the other two | `[proposed: #199]` |
-| 17 iii | A lineage that alone exceeds the ceiling | the success is refused; the slot fills `failed`, reason oversize; nothing is truncated | `[proposed: #199]` |
+| 17 iii | A by-reference item that does not fit the 1 100-byte frame with its lineage alone as `body` | the success is refused; the slot fills `failed`, reason oversize; nothing is truncated | `[proposed: #199]` |
+| 17 iv | An authority-layer fixture signs an inconsistent item: its `body_ref` names a stored document by that document's true digest, but its `body` differs from the document's lineage by one byte (for example a re-serialised lineage). The fixture fixes an encoding that delimits the lineage inside the document (🌿, re-review on #199) | the reader's digest check passes, and the reader still refuses the document on §6.1's lineage rule and holds the item as no result. Ablation arm, the lineage check off: the reader accepts it | `[proposed: #199]` |
 
 Case 2's ablation arm exists to show which rule does the work. With exclusion on, the hop bound is never
 reached in that fixture. With it off, the hop bound alone cuts the cycle, later and at more cost.
@@ -1106,7 +1146,9 @@ Each names who should decide. Nothing here is decided by this draft.
 - **Read scope fields.** What a `refs.sources` entry's `fields` may name, per source schema, and how a consent
   record states a narrower scope than its whole source (§2.1; 🌫, review on #199) `[open: §9]`.
 - **The slot and the outbox.** Whether §5.3's slot reuses the OpenClaw binding's outbox (bc#97) or only aligns
-  with it (§5.3 prior art; 🌿, overclaim check on #199) `[open: §9]`.
+  with it (§5.3 prior art; 🌿, overclaim check on #199). Reuse would need its conflict keyed on the binding,
+  not the body, so that case 1b's different-body send stays a `duplicate` (🌿, re-review on #199)
+  `[open: §9]`.
 - **Where causality rides.** `chain` rides in the result's lineage, in `body` (§6.1). Open: whether `hop`
   lives there too or in RFC-0001's wire key 11 `hop` (capped at 15), and how `H_max` relates to that cap.
   Today's control-socket `sing` passes no `hop`, so everything sung through it reads hop 0. RFC-0001's other
@@ -1121,12 +1163,13 @@ Each names who should decide. Nothing here is decided by this draft.
 - **The relay bound `r`.** How long after `deadline_ms` the store and the station keep replaying and draining
   sends, which fixes the replay horizon and the slot's retention (§5.2) `[open: §9]`.
 - **The log whitelist.** The closed list of error classes and counters a log may carry (§2.2) `[open: §9]`.
-- **The by-reference store.** Where a result document lives when it travels by reference, under either slot
-  option (§6.1) `[open: §9]`.
+- **The by-reference store.** Where a result document lives on the ledger plane when it travels by reference,
+  under either slot option (§6.1) `[open: §9]`.
 - **The result's content type and encoding.** The item's `ctype`, and how the result document encodes its
   lineage and summary, so that a by-reference item's `body` is the document's lineage byte for byte (§6.1).
   This RFC registers no content type; a registered id would be a row in RFC-0001 §9.9, through RFC-0001's own
-  amendment process `[open: §9]`.
+  amendment process. Until one exists, a result is opaque under RFC-0001 §9.9, so no `fleet` or `public`
+  audience can be planned for it `[open: §9]`.
 - **Summary disclosure.** Which route judges whether a summary says more about an actor than its consent meant
   its audience to learn: a named reviewer, a stricter aspect, or both, and who holds it (§4.4, §7; 🌿, review
   on #199). Owner: not yet named `[open: §9]`.
@@ -1146,6 +1189,7 @@ Each names who should decide. Nothing here is decided by this draft.
 | 3 | 2026-11-27 | 🍃 | **🌿's** overclaim check on #199 (at `f901de72`; all nine items re-checked at `b2599f73`, and all hold). Overclaims: §1.2 no longer says there are no declared duplicates, and §1.1 cites the OpenClaw binding's outbox as built prior art; §5.3 says listener dedupe keys on seq and so hides no re-sent result, not even from one listener, which is why uniqueness lives at the store; §4.3 quotes figs's 11-04 ruling as he gave it (no "review"); claim 3 (§0.2) and §6.3's proof are scoped to intact chains, with the two named losses outside, and §7 counts both; §6.3's hop backstop is narrowed to a chain that kept its hop; §3.3 no longer says biology cannot tell senders apart. Mis-tags: §0.4's authority-layer and terminal-slot definitions are tagged; §1.3's column is "Specified (proposed) in", and gap 9 is "not specified". Also from his notes: §4.2 puts the per-read revocation check on the read path; §5.3 gains a prior-art paragraph; §9 gains two entries (slot vs outbox; where causality rides and who stamps lineage). |
 | 4 | 2026-11-27 | 🍃 | An outside reader's row-by-row completeness table against AWS Lambda, at `104c644e` (after a back-merge of `main` at `88d486cc`). Nine rows closed as this RFC's decisions. (1) **Retries** (§5.2): `max_attempts` 1 to 3, counting the first, with exponential backoff `b × 2^(n−2)`, registered per worker, refused above 3, copied into the context as `retry` inside the binding; only worker errors and lost attempts retry; admission refuses attempts that cannot fit the deadline; the **retry horizon** is `deadline_ms` and the **replay horizon** `deadline_ms + r`, and the slot is kept until the replay horizon plus the TTL. (2) **The slot's clock judges the deadline** (§5.2): the authoritative store's clock; a success after `deadline_ms` is refused and fills `failed`, reason deadline, so a late success can no longer win first-write; receipts gain `late` (§5.3). (3) **Cancel** (§4.2): by the verified invoker, or by the consent holder through revocation; fills `failed`, reason `cancelled`, linearized at the accept. (4) **Poison** (§5.2): failures counted per input key (worker and event, without `summons_id`); after three, the key is **parked**, a parked record is sung, and only a named releaser releases it. (5) **On-air identity** is `(station key, summons_id)` (§6.1, §0.2 claim 4, §5.3). (6) **Quorum** counts distinct key holders (§3.3, §7). (7) **`log_destination`** carries refs, counters and error classes only, by the runner's whitelist (§2.2, §4.3, §7). (8) **Size**: over the item ceiling, the summary goes by RFC-0001's `body_ref`, and lineage is never sent by reference (§6.1, §4.4). (9) **Unknown keys refused** is a deliberate departure from RFC-0001 §9.5 (§2.1, §5.3). The running example gains `retry` and `wall_s` 240, so Vector 1 and its binding changed. §8 gained cases 13 to 17, and 1a v and 11 iii were amended; §7 gained three rows; §9 gained five entries. Prior art cited where it bears, each with where it breaks: CloudEvents 1.0 (§6.1), Knative delivery (§5.2), Temporal Workflow Id policies (§5.1, §5.3), RFC 4271 §9.1.2 (§6.3), the transactional outbox (§5.3), Saltzer and Schroeder (§4.2), Hardy (§4.1). Also, from 🪨's receipt on #198: §1.1 and §5.3's prior art now say the OpenClaw outbox matches on duplicate and `key_conflict` but deliberately never replays an uncertain send, so its tests cannot stand in for the summons relay. |
 | 5 | 2026-11-29 | 🍃 | **🌿's** review on #199 at `4e9dfaf2` (REQUEST_CHANGES), as text only; no design change. (B1) §6.1's by-reference shape no longer inverts RFC-0001 §9.6 key 9: `body_ref` now names the whole **result document** (lineage and summary), and `body` carries that document's lineage byte for byte, which is a summary of the referenced object in key 9's sense and §9.12's doorbell shape. A reader refuses a fetched document whose lineage differs from `body`, and never takes a by-reference `body` for the worker's summary. RFC-0001 is unchanged, so the header's claim stands, and the header now says how. §6.1 and §9 name keys 12 `derived_from` and 17 `root` beside key 11 `hop`, and why they cannot carry the union chain; the item's `ctype` is open (§9). Cases 17 i and ii follow. (B2) Claim 1's falsifier (§0.2) is scoped to a heard item's **content**; a mark counting verified heard records by id, signer and chain is the one permitted path, bounded by §3.1 and §3.3; §8 gains case 7a beside 7. (S1) The digester's owners match #198: 🕯 implements, 🪨 reviews and owns the terminal-slot probe (header, authority note, §0.4, §1.3, §4.4, §7). (S2) §4.4 names the digester's acceptance cases itself, and #198 points at it. (S3) §5.2's worker-idempotency rule is now what can be shown: a worker's writes outside the slot are keyed on `summons_id`, and the slot fixes the one result; §8 gains case 1b. §4.4's disclosure rule is split: the read-scope, audience and store checks stay requirements with their cases (8, 8 iii, 12 iii, 17 ii); whether a summary says more than its consent meant is downgraded to a should-not, because no fixture can show it kept, and its route is open (§9, summary disclosure). |
+| 6 | 2026-11-29 | 🍃 | **🌿's** re-review on #199 at `aff84dd9` (B1 to B2 and S1 to S3 closed; B2′ and S4 to S7 raised), as text only. (B1) §6.1 cites RFC-0001 §6.7's finding body as key 9's "summary" of its receipt, says "summary" elsewhere means only the worker's output, drops "doorbell" for "§9.12's by-reference shape", and puts the result store on the ledger plane. (B2′) Claim 1 (§0.2) names the permitted reads exactly: id, verified signer and stream from the verified frame, and stamped `chain` and `hop` from the lineage, never the body's semantic content; a metric whose real selector is not its declared one is outside the claim, as §6.3's second named loss. §3.1 bounds a metric over canticle records to those identity fields, with its selector declared; a Loki line filter or parser over a body is refused (new case 2c). (S4) New case 17 iv: digest matches, lineage differs, refused on the lineage rule, with an ablation arm. (S5) §6.1 sizes the whole by-reference item against RFC-0001 §9.1's 1 100-byte frame, with §9.6 and §9.11's numbers; 17 iii follows. (S6) §5.3's prior art says the outbox conflicts on a different body under one key where the slot answers `duplicate`; 1b's rule is kept, and reusing the outbox means keying its conflict on the binding (also §9). (S7) §5.2 has three numbered idempotency rules (worker writes keyed on `summons_id`; the slot fixes the one result; the store is written once, for the accepted send), and case 1b tests each, with an ablation arm. Also: 17 i checks that an unfetched result reports no summary; §6.1 and §9 name the opacity cost of an unregistered `ctype`; the RFC-0001 no-fetch rule is quoted whole; §4.4's bucket rationale is restated. |
 
 ---
 
