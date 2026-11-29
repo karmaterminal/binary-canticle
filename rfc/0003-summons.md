@@ -76,8 +76,10 @@ against a reference worker on fixtures, never on real logs `[proposed: #199]`.
    halves (🪨, review on #199). **Safety:** never two published records for one `summons_id`, under every
    interleaving. A record is identified on air by `(station key, summons_id)`, so the same accepted record
    re-aired under a new seq or epoch is still one record (§6.1). **Liveness:** exactly one is eventually
-   published, while the relay can replay and the station's slot lasts (§5.3). *Also false if* a slot filled
-   before a crash is never published after its relay recovers (§8 case 1a vii) `[proposed: #199]`.
+   published, while the relay can replay and the station's slot lasts (§5.3). A by-reference result counts as
+   published only when its document can be fetched (§5.3, §6.1). *Also false if* a slot filled before a crash
+   is never published after its relay recovers, or is published by reference with a document no reader in
+   its audience can fetch (§8 cases 1a vii and 1c) `[proposed: #199]`.
 
 Claim 4 was "at most one, or a declared duplicate" in an earlier outline. 🪨's audit pointed out that is two
 guarantees, so it is now one.
@@ -362,12 +364,12 @@ and one consent. It does not get their text.
   ingester that verifies the frame and reads the stamped lineage, never derived from content (§0.2 claim 1):
   no body byte outside the stamped lineage `[proposed: #199]`. The ingester MUST stamp `summons_id` only on a
   record that §6.1 makes a result: signed by a worker station on a result stream its manifest grants, with a
-  `summons_id` the slot holds as published under that key. Lineage-shaped bytes in any other record get no
-  `summons_id` label (§8 case 2d) `[proposed: #199]`. Which ingester that is, is §9's (metric inputs)
+  `summons_id` the slot holds filled (`succeeded` or `failed`, with publication `pending` or `published`) under that station key (§6.1). Lineage-shaped bytes in any other record get no `summons_id` label (§8 case
+  2d) `[proposed: #199]`. Which ingester that is, is §9's (metric inputs)
   `[open: §9]`.
 - **Records that are not results.** Their `epoch` and `seq` are identity fields (§0.4), so a rule may name
   them when §6.3 rule 6 asks it to name the records it counted. No Loki label carries them. A mark that counts
-  them as evidence counts distinct holders (§3.3), never airings, because a refresh re-airs one record under a
+  them as evidence MUST count distinct holders (§3.3), never airings, because a refresh re-airs one record under a
   new `seq` (RFC-0001 R-INT-2, R-INT-4) `[proposed: #199]`.
 - **`chain` and `hop` are never selected in Loki.** No label carries them, so a metric cannot select on
   them. The authority layer reads them from the counted records themselves at admission (§3.2, §6.3 rule 6)
@@ -566,7 +568,7 @@ live on #198, not here.
 **The digester's acceptance cases** are these §8 cases, run with the digester as the worker under test: 1,
 1a i–vi, 1b, 4, 5, 6, 8 i–vi, 9 i–iv, 10 i–iv, 11 i–iv, 12 i–iv, 13 i–iii, 14 i–iii, 15 i–iii and 17 i–iii.
 Cases 1a vii and viii test the slot and station boundary, and 🪨's probe holds them. Cases 2, 2a, 2b, 2c, 3, 7,
-7a, 16, 1c i–iv, 2d and 17 iv have no worker behaviour to test: they are elections, invokers, parking, the
+7a, 16, 1c i–iv, 2d, 2e and 17 iv have no worker behaviour to test: they are elections, invokers, parking, the
 result store's commit, the ingester and the reader. The admission cases on
 the digester's list run with the digester named, to show that the refusal comes before any read. This list is the source, and #198's acceptance
 list points at it (🌿, review on #199) `[proposed: #198]`.
@@ -849,8 +851,9 @@ matches, and where it does not (🪨, receipt on #198):
   Here they are a `duplicate` (§5.2 idempotency rule 2, §8 case 1b). This RFC keeps 1b's rule. Reusing the
   outbox under option B means keying its conflict on the binding, never on the body `[proposed: #199]`.
 - It is local to one binding, not an authoritative slot, and it has no terminal failure state. Whether the slot
-  reuses it (option B's store, extended with a replay it does not have today) or only aligns with its
-  duplicate and conflict semantics is open (🌿, overclaim check on #199) `[open: §9]`.
+  reuses it (option B's store, extended with everything "The document commits with the slot" says it lacks,
+  replay included) or only aligns with its write-ahead shape and its duplicate and conflict semantics is open
+  (🌿, overclaim check and re-review on #199) `[open: §9]`.
 
 The slot is **Temporal's Workflow Id** under another name [Temporal-WorkflowId]. Temporal guarantees "only one
 Workflow Execution with a given Workflow Id can be in an Open state at any given time". Its Id Reuse Policy
@@ -887,26 +890,57 @@ This RFC chooses one atomic commit over a staged prepare and promote.
 - **Under option B, one store holds all three.** The result store holds the slot, the outbox row and, for a
   by-reference result, the result document, and it MUST make all three durable in one atomic commit: the
   fill, the document and the row are durable together or not at all `[proposed: #199]`.
+- **Durable before anyone acts on it.** The commit MUST be durable before any receipt is answered and before
+  the relay reads the row. A write that is short, or a flush that fails (a directory flush included), MUST
+  fail the commit: the send is then not accepted, and a retry under the same binding can still be accepted
+  once (§8 case 1c ii) `[proposed: #199]`.
 - **So no partial state exists to repair.** There is never a filled slot without its document, and never a
   document without its filled slot. A crash inside the commit leaves the slot empty, with no document and no
   row, and a retry under the same binding can still be accepted once. A crash after it leaves a `pending` slot
   whose row holds the document, and the relay replays it as above. A retry gets the slot's receipt, as every
   same-binding send does (§8 case 1c) `[proposed: #199]`.
-- **Why this and not prepare and promote.** It is the shape of the outbox as built. The OpenClaw binding's
-  outbox row carries the content beside its digest, and the row is written durable, in one atomic file write,
-  before the station can act on it
-  `[built: binary-canticle@8ee80d7:prototype/openclaw-canticle/src/outbox.ts:285]`. Option B's commit
-  extends that row with the slot's state, and the content it already carries is the document. A prepare and
-  promote protocol would add a staged, unservable object, a promotion step and the cleanup of staged objects
-  whose send lost, which are three more states for a crash to land between.
-- **Where the prior art breaks.** The outbox's atomic write replaces one binding's file. It is not a
-  transaction, it is not an authoritative store, and it holds no terminal failure state (above). Option B's
-  store needs a real transaction over its three pieces `[proposed: #199]`.
+- **Why this and not prepare and promote.** It is the outbox's write-ahead shape. The OpenClaw binding's
+  outbox writes a row by one atomic replacement of its whole table, on disk before the station is called
+  `[built+tested: binary-canticle@8ee80d7:prototype/openclaw-canticle/src/outbox.ts:285 | prototype/openclaw-canticle/test/outbound.test.ts:165]`.
+  Option B's commit would extend such a row with the slot's state and the document. A prepare and promote
+  protocol would add a staged, unservable object, a promotion step and the cleanup of staged objects whose
+  send lost, which are three more states for a crash to land between.
+- **Where the prior art breaks** (🌿, re-review on #199). The shape carries over; the outbox's guarantees do
+  not. Read at `8ee80d7`, unchanged through main:
+  - the replacement is atomic: a temporary file, flushed, then renamed over the table, and a torn temporary
+    file is never read (`store.ts:11–21`);
+  - it is not durable when the directory flush fails: that error is caught and ignored, with the comment
+    "Some filesystems refuse to fsync a directory; the rename is still atomic" (`store.ts:24–36`), and the
+    station is called anyway;
+  - the one `writeSync` does not check how many bytes it wrote (`store.ts:15`);
+  - the row holds at most 800 bytes of text, and larger content is refused as needing a reference
+    (`binding.ts:232`, `outbox.ts:335–336`);
+  - the text is kept "only until the request is attempted", and is dropped after the station call and again
+    on load (`outbox.ts:47`, `:299`, `:142`).
+  So the outbox's row is not the document, and it is built not to keep content for a replay. Option B's store
+  MUST add what it lacks: a real transaction over its three pieces, a checked full write, a flush failure
+  that fails the commit (above), and a document larger than any frame, kept with its slot until the replay
+  horizon plus the TTL (§5.2), never dropped at send. It is also an authoritative store with a terminal
+  failure state, which the outbox is not `[proposed: #199]`.
 - **Option A has the same split, so A has no by-reference results.** Under option A, the station's slot table
   and a separate result store would be two stores, with the same window between them. So under option A a
   result whose item does not fit the frame inline MUST NOT go by reference: the slot fills `failed`, reason
-  oversize, as an over-long lineage does (§6.1, §8 case 1c iv). A station that commits the document in its
-  own slot table would lift this, and that is part of §9's choice of where the slot lives `[proposed: #199]`.
+  oversize, as an over-long lineage does, and that failure record is sung (§6.1, §8 case 1c iv). A station
+  that commits the document in its own slot table would lift this, and that is part of §9's choice of where
+  the slot lives `[proposed: #199]`.
+- **Under option A, admission refuses a budget that cannot fit inline** (🌿, re-review on #199). Otherwise a
+  full-budget result spends its reads and tokens and then fails oversize, which is never retried and never
+  counted toward poison (§5.2), so a standing mark could keep paying for it. With `L` the largest lineage the
+  authority layer can stamp for the summons (from its sources and §6.3 rule 3's chain limit) and `R` the
+  body room the frame leaves beside every other key it stamps (at most about 980 bytes, RFC-0001 §9.11), the
+  authority layer MUST refuse under option A a summons for which `budget.result_bytes + L > R`. This mirrors
+  "the attempts must fit the deadline" (§5.2) `[proposed: #199]`. The running example is such a summons. Its
+  lineage (`summons_id`, `worker`, `worker_version`, `worker_artifact`, the attestation reference, one
+  `consent_ref`, `aspect`, the binding, one chain entry and `hop`) is about 440 to 475 bytes as compact JSON,
+  the lower figure with §2.4's short artifact string and the higher with a full 71-character digest for the
+  artifact and the attestation. The encoding is open (§9), so this is an estimate, not a vector. With its
+  800-byte `result_bytes`, that is about 1 240 to 1 275 bytes against about 980, so under option A it is
+  refused at admission, and it fits only with `result_bytes` of about 500 bytes or less.
 
 ---
 
@@ -942,10 +976,15 @@ on the frame would count one result more than once.
   summons_id)`: the verified signer from the frame, and the `summons_id` stamped in the lineage in the
   item's `body`, two of the identity fields (§0.4) that claim 1 and §3.1 permit. Every airing of one
   accepted result under that pair is the same record, for claim 4 too `[proposed: #199]`. A record that is
-  not a result is named by the rest of its identity fields: its verified signer, `epoch`, stream and `seq`
-  (§0.4).
-- A record that carries a `summons_id` the slot does not hold as published under that station key is not that
-  result, whatever its body says `[proposed: #199]`.
+  not a result is named by its identity fields: its verified signer, `epoch`, stream and `seq` (§0.4).
+- **The result test.** A record is a result only if it is signed by a worker station on a result stream its
+  manifest grants, and carries a `summons_id` the slot holds filled (`succeeded` or `failed`, with publication `pending` or `published`) under that station key. A record that fails it is not that result, whatever
+  its body says `[proposed: #199]`. The test reads "filled", not "published", because under §5.3 option B a
+  result can be on air while its slot still says `pending`: the station signs what the relay sends from a
+  filled slot, and the slot turns `published` only when the relay records the station's receipt (case 1a
+  viii, and the first airing of every result races that write). Keyed on `published`, a real result in that
+  window would read as a non-result, its lineage as content, and an election could admit its own result.
+  Under option A the fill and the publication are one moment (🌿, re-review on #199).
 - Whether a station key rotation may carry a result on air across to the new key is open `[open: §9]`.
 
 This is CloudEvents' rule that "`source` + `id`" is unique for each distinct event, and that consumers may
@@ -975,9 +1014,13 @@ what a result says, whichever way it travels.
 - A reader MUST NOT treat the `body` of a by-reference result as the worker's summary. The summary is only in
   the referenced document `[proposed: #199]`.
 - The result store holds content on RFC-0001's ledger plane, as key 9 says ("Content on the ledger plane").
-  The serving rule below is an access rule over it. The authority layer MUST write a result document only in
-  the atomic commit that fills the slot, keyed on `summons_id`, once (§5.2 idempotency rule 3; §5.3 "The
-  document commits with the slot") `[proposed: #199]`.
+  The serving rule below is an access rule over it. Only the document is served there; the slot and the
+  outbox row are current state, which the ingester and readers query (§3.1, the result test above), not
+  ledger-plane audit. The authority layer MUST write a result document only in the atomic commit that fills
+  the slot, keyed on `summons_id`, once (§5.2 idempotency rule 3; §5.3 "The document commits with the slot")
+  `[proposed: #199]`. The store MUST keep the document with its slot (§5.2), so that it can be fetched for the
+  result's whole TTL, and MUST record the station's expiry when the slot turns `published`, so that the
+  serving rule below can tell when the result is no longer live `[proposed: #199]`.
 - The result store MUST serve the result document only to a reader inside the result's audience, only while
   the result is live (its TTL; retention past it is §9's question), and only as the bytes the digest names. A
   reader that fetches it MUST verify the digest, and MUST then refuse, as no result, a document whose lineage
@@ -1127,15 +1170,16 @@ end-to-end form of the same test, and these cases are its contract-level part.
 | 1a vii | Option B: the relay crashes after the slot fills and before the station accepts (🪨, review on #199) | while down, the slot is `pending` and a retry's receipt says `pending`, with no `epoch` or `seq`; after recovery the replay is accepted once, the slot turns `published`, and the station's receipt is recorded against it; `on_air` holds one record | `[proposed: #199]` |
 | 1a viii | Option B: the relay crashes after the station accepted, before it marked the row (🪨, review on #199) | the replay gets the station's existing receipt; nothing new airs; the slot turns `published` with that receipt's `epoch` and `seq` | `[proposed: #199]` |
 | 1b | §5.2's idempotency rules 1 to 3: one summons runs to completion twice with no failure (a redelivery), the two runs give different summaries, and the reference worker writes to a fixture side-effect sink on each run (🌿, reviews on #199) | rule 1: the sink holds one row for the `summons_id`; rule 2: the slot holds the first accepted result, and the second send gets that receipt as a `duplicate`, never a `conflict`; rule 3: the case runs in both shapes, with summaries sized to go inline and then to go by reference, and in the by-reference run (option B) the store holds only the document the published item's `body_ref` names, committed with the slot; `on_air` holds one record. Ablation arm, a worker that appends instead of keying: two sink rows, and the case fails | `[proposed: #199]` |
-| 1c i | Option B, by reference: a crash injected inside the slot's commit, after the slot's write and before the document's (🕯, review on #199) | on recovery the commit is absent as a whole: the slot is empty, there is no document and no outbox row, and nothing is served or on air; the retry under the same binding is accepted once; then there is one slot, one fetchable document whose digest matches, one published item, and every later retry gets that same receipt as a `duplicate`. Ablation arm, the fill and the document as two commits: the slot is left `succeeded`/`pending` with no document, and the relay can never publish it | `[proposed: #199]` |
-| 1c ii | The same, with the crash after the document's write and before the slot's | as 1c i; and before the retry, a fetch for that document's digest is refused, so no orphan is ever served | `[proposed: #199]` |
+| 1c i | Option B, by reference: a crash at each step of the reference store's commit before it is durable. For a transactional store, between its writes, in either order; for a one-file commit, with the temporary file absent, torn, or whole but not renamed (🕯 and 🌿, reviews on #199) | on recovery nothing of the commit is there: the slot is empty, no document is stored for it, there is no outbox row, and nothing is on air; the retry under the same binding is accepted once; then there is one slot, one fetchable document whose digest matches, one published item, and every later retry gets that same receipt as a `duplicate`. Ablation arm, the fill and the document as two commits with a crash between them: the case fails, because the slot is filled with no fetchable document, either stuck `pending` or `published` with a `body_ref` no reader can fetch | `[proposed: #199]` |
+| 1c ii | Option B: the store's flush is made to fail (for a one-file commit, the directory flush after the rename), or its write is cut short (🌿, re-review on #199) | the commit is reported failed: the send is never answered `accepted` and the row is never handed to the relay; the retry under the same binding is accepted once, as in 1c i | `[proposed: #199]` |
 | 1c iii | The same, with the crash after the commit and before the relay's `sing` | as 1a vii: the slot is `pending`; the recovered relay publishes once from the committed row, and the document it names is fetchable and matches | `[proposed: #199]` |
-| 1c iv | Option A: a result whose inline item does not fit the frame | the slot fills `failed`, reason oversize; no document is written; nothing is published | `[proposed: #199]` |
+| 1c iv | Option A: a result whose inline item does not fit the frame (admitted, for this case, with a budget §5.3's admission rule would refuse) | the slot fills `failed`, reason oversize; a failure record, reason oversize, is sung; no result and no document is published, and none is stored | `[proposed: #199]` |
 | 2 | A sung result reaches the election that summoned it, directly and through a second election | refused by the exclusion rule at first return. Ablation arm, exclusion off: the two-election cycle stops at `H_max` | `[proposed: #199]` |
 | 2a | Metric-backed two-election path: `E1`'s result `R1` is counted by a metric behind `E2`, and `E2`'s result returns to `E1` (🪨, review on #199) | `E2`'s summons carries `chain(R1)`; `E1` refuses `E2`'s result at first return | `[proposed: #199]` |
 | 2b | A mark rule whose metric cannot name its records declares a result stream among its inputs (🪨, review on #199) | the rule is refused at admission; no summons issues from it | `[proposed: #199]` |
 | 2c | A mark rule declares a Loki selector that is not identity label matchers alone (🌿, re-reviews on #199). Four refused arms: a positive line filter, `\|= "quiet"`; a negative one, `!~ "quiet"`; a `pattern` stage, `\| pattern "<_> quiet <_>"`; a label matcher on a label outside §3.1's four | each refused arm: the rule is refused at admission, and no summons issues from it. Control arm: the same rule with only `stream` and `signer` label matchers is admitted | `[proposed: #199]` |
-| 2d | A station that is not a worker station sings a record whose `body` carries a lineage-shaped `summons_id`, and a mark rule selects on the `summons_id` label (🌿, re-review on #199) | the ingester stamps no `summons_id` label on that record; the selector does not count it; no summons issues from it | `[proposed: #199]` |
+| 2d | A mark rule selects on the `summons_id` label, and three records are heard: (i) a station that is not a worker station sings a record whose `body` carries a lineage-shaped `summons_id`; (ii) a worker station, on a granted result stream, sings one with a `summons_id` its slot does not hold; (iii) control: a real result aired under option B while its slot is filled but still `pending` (🌿, re-reviews on #199) | (i) and (ii): the ingester stamps no `summons_id` label, the selector does not count them, and no summons issues from them; (iii): the record is labelled and counted as a result | `[proposed: #199]` |
+| 2e | Case 2's first return, with the result aired under option B while its slot is filled but still `pending` (the 1a viii window) (🌿, re-review on #199) | the record passes §6.1's result test; the summoning election reads its chain and refuses it at first return | `[proposed: #199]` |
 | 3 | An unauthorized invoker (unverified, over budget, or a heard item) | refused before any read; the read counter stays at zero | `[proposed: #199]` |
 | 4 | A revocation lands while the worker is queued; another lands mid-run | the queued worker makes no read; the running worker's next read is refused, and the run ends in a failure record | `[proposed: #199]` |
 | 5 | A run fails (worker error, deadline, budget) | a sung failure record through the slot, naming the reason | `[proposed: #199]` |
@@ -1176,10 +1220,10 @@ end-to-end form of the same test, and these cases are its contract-level part.
 | 16 i | A mark summons on one input key three times, and each summons fails with reason attempts | after the third, the input key is parked and a parked record is sung, naming the input key, the three `summons_id`s and who may release; the mark's fourth summons is refused at admission; the read counter stays at zero | `[proposed: #199]` |
 | 16 ii | Two of those three failures are reason revocation or cancelled | the input key is not parked | `[proposed: #199]` |
 | 16 iii | A release from the named releaser, then one from anyone else on another parked key | the first resets the count and the next summons is admitted; the second is refused and counted | `[proposed: #199]` |
-| 17 i | A result whose inline item (lineage plus 800-byte summary as `body`) does not fit the 1 100-byte frame | the item's `body` carries the lineage alone and its `body_ref` names the whole result document; the item fits the 1 100-byte frame; a reader in the audience fetches the document, its digest matches, and its lineage equals `body` byte for byte; a reader that has not fetched the document reports no summary for the result | `[proposed: #199]` |
-| 17 ii | The stored result document is altered (its summary, or its lineage so that it no longer equals `body`), or fetched by a reader outside the audience, or after the TTL | the reader refuses the altered bytes; the store refuses the other two | `[proposed: #199]` |
+| 17 i | Option B: a result whose inline item (lineage plus 800-byte summary as `body`) does not fit the 1 100-byte frame | the item's `body` carries the lineage alone and its `body_ref` names the whole result document; the item fits the 1 100-byte frame; a reader in the audience fetches the document, its digest matches, and its lineage equals `body` byte for byte; a reader that has not fetched the document reports no summary for the result. Under option A this input is 1c iv | `[proposed: #199]` |
+| 17 ii | Option B: the stored result document is altered (its summary, or its lineage so that it no longer equals `body`), or fetched by a reader outside the audience, or after the TTL | the reader refuses the altered bytes; the store refuses the other two | `[proposed: #199]` |
 | 17 iii | A by-reference item that does not fit the 1 100-byte frame with its lineage alone as `body` | the success is refused; the slot fills `failed`, reason oversize; nothing is truncated | `[proposed: #199]` |
-| 17 iv | An authority-layer fixture stamps an inconsistent item, and the worker's station signs it: its `body_ref` names a stored document by that document's true digest, but its `body` differs from the document's lineage by one byte (for example a re-serialised lineage). The item was published through the slot, and the fetching reader is in the audience and within the TTL, so no other refusal comes first. The fixture fixes an encoding that delimits the lineage inside the document (🌿, re-reviews on #199) | the reader's digest check passes, and the reader still refuses the document on §6.1's lineage rule and holds the item as no result. Ablation arm, the lineage check off: the reader accepts it | `[proposed: #199]` |
+| 17 iv | Option B: an authority-layer fixture stamps an inconsistent item, and the worker's station signs it: its `body_ref` names a stored document by that document's true digest, but its `body` differs from the document's lineage by one byte (for example a re-serialised lineage). The item was published through the slot, and the fetching reader is in the audience and within the TTL, so no other refusal comes first. The fixture fixes an encoding that delimits the lineage inside the document (🌿, re-reviews on #199) | the reader's digest check passes, and the reader still refuses the document on §6.1's lineage rule and holds the item as no result. Ablation arm, the lineage check off: the reader accepts it | `[proposed: #199]` |
 
 Case 2's ablation arm exists to show which rule does the work. With exclusion on, the hop bound is never
 reached in that fixture. With it off, the hop bound alone cuts the cycle, later and at more cost.
@@ -1204,8 +1248,10 @@ Each names who should decide. Nothing here is decided by this draft.
   `[open: §9]`.
 - **Where the terminal slot lives.** §5.3 option A, or B with A's station change. Option A has no
   by-reference results unless the station also commits the document in its slot table (§5.3), so this choice
-  also decides whether an oversize result can travel at all. Owner: 🪨 with the station's owners
-  `[open: §9]`.
+  also decides whether an oversize result can travel at all. Under A, the running example's 800-byte budget is
+  refused at admission (§5.3). Whether a station refuses a plain `sing` on a granted result stream, so that
+  only the slot's records carry a `summons_id` there, belongs to the same choice (🌿, re-review on #199).
+  Owner: 🪨 with the station's owners `[open: §9]`.
 - **Where workers run.** ARC or Temporal, per worker type `[open: §9]`.
 - **Pluck on revoke.** Whether a revocation plucks results already on air (§4.2) `[open: §9]`.
 - **Chains through a prince.** How much of §6.3's named loss the exposure ledger can close (RFC-0002 §4.1)
@@ -1242,7 +1288,9 @@ Each names who should decide. Nothing here is decided by this draft.
   sends, which fixes the replay horizon and the slot's retention (§5.2) `[open: §9]`.
 - **The log whitelist.** The closed list of error classes and counters a log may carry (§2.2) `[open: §9]`.
 - **The by-reference store.** Where option B's store, which commits the slot, the outbox row and the result
-  document together, lives on the ledger plane (§5.3, §6.1) `[open: §9]`.
+  document together, lives. Its documents are served on the ledger plane; its slot and outbox row are current
+  state (§5.3, §6.1). Also a ceiling for `budget.result_bytes`, now that the document is kept in the slot's
+  commit until the replay horizon plus the TTL `[open: §9]`.
 - **The result's content type and encoding.** The item's `ctype`, and how the result document encodes its
   lineage and summary, so that a by-reference item's `body` is the document's lineage byte for byte, and so
   that an inline item's lineage can be found inside its `body` without reading the summary (§6.1, §3.1; 🌿,
@@ -1272,6 +1320,7 @@ Each names who should decide. Nothing here is decided by this draft.
 | 6 | 2026-11-29 | 🍃 | **🌿's** re-review on #199 at `aff84dd9` (B1 to B2 and S1 to S3 closed; B2′ and S4 to S7 raised), as text only. (B1) §6.1 cites RFC-0001 §6.7's finding body as key 9's "summary" of its receipt, says "summary" elsewhere means only the worker's output, drops "doorbell" for "§9.12's by-reference shape", and puts the result store on the ledger plane. (B2′) Claim 1 (§0.2) names the permitted reads exactly: id, verified signer and stream from the verified frame, and stamped `chain` and `hop` from the lineage, never the body's semantic content; a metric whose real selector is not its declared one is outside the claim, as §6.3's second named loss. §3.1 bounds a metric over canticle records to those identity fields, with its selector declared; a Loki line filter or parser over a body is refused (new case 2c). (S4) New case 17 iv: digest matches, lineage differs, refused on the lineage rule, with an ablation arm. (S5) §6.1 sizes the whole by-reference item against RFC-0001 §9.1's 1 100-byte frame, with §9.6 and §9.11's numbers; 17 iii follows. (S6) §5.3's prior art says the outbox conflicts on a different body under one key where the slot answers `duplicate`; 1b's rule is kept, and reusing the outbox means keying its conflict on the binding (also §9). (S7) §5.2 has three numbered idempotency rules (worker writes keyed on `summons_id`; the slot fixes the one result; the store is written once, for the accepted send), and case 1b tests each, with an ablation arm. Also: 17 i checks that an unfetched result reports no summary; §6.1 and §9 name the opacity cost of an unregistered `ctype`; the RFC-0001 no-fetch rule is quoted whole; §4.4's bucket rationale is restated. |
 | 7 | 2026-11-29 | 🍃 | **🌿's** re-review on #199 at `9a5d06fb` (B2′, B1 and S4 to S7 closed; B2″, S8 and S9 raised), as text only. (B2″) §0.4 defines a heard record's **identity fields**: verified signer and stream from the frame; for a result, the `summons_id` and `chain` stamped in the lineage in its `body`; and `hop` wherever §9 places it. A result is counted by `(station key, summons_id)`, any other record by its frame identity. Claim 1, §3.1, §3.2 and §6.1's counting rule now name the same fields in those words, so a counting mark can obey all of them; §3.2 says "never their content as claim 1 defines it"; `hop`'s place stays open. (S8) §6.3's second named loss is widened to a metric whose declared inputs or selector are not its real ones, a body filter hidden behind honestly declared inputs included, and is outside claim 1 as well as claim 3; claim 1 also puts a prince's own post-hearing summons outside it; §7's ambient-message row counts both; §9's metric-inputs entry covers selectors and who stamps the labels. (S9) §3.1's refusal is now one allow-list: only stream-selector label matchers on `station`, `stream`, `signer` and `summons_id`, stamped by the verifying ingester and never from body bytes, with no line filter, parser or format stage; `chain` and `hop` are never selected in Loki and are read from the records at admission. Case 2c tests `\|=`, `!~`, a `pattern` stage and an off-list label, all refused, with an admitted control. Also: 17 iv states its preconditions (published through the slot, reader in audience and TTL) and that the station signs; 17 iv moves to §4.4's non-worker bucket; 17 i is sized against the frame; 1b runs inline and by reference; §6.1's opacity consequence is tagged `proposed`, apart from the open `ctype`; 7a says content and derives the holder set from signers. |
 | 8 | 2026-11-29 | 🍃 | **🕯's** second review on #199 at `a6eb442a` (REQUEST_CHANGES) and **🌿's** S10 and S11 from his approval at the same head, as text only. (🕯 B1) A by-reference result's document now commits with its slot: under option B one store holds the slot, the outbox row and the document, and makes all three durable in one atomic commit, so no filled slot lacks its document and no document lacks its slot (§5.3 "The document commits with the slot"). This is chosen over a staged prepare and promote because it is the shape of the outbox as built, whose row carries its content and is written durable in one atomic write before the station acts (a new `built` pointer, `outbox.ts:285`). Option A has the same split between its station slot table and a result store, so under A an oversize result fills `failed`, reason oversize, and §9's slot entry says so. §5.2 rule 3, §6.1's store bullets and 1b follow; new cases 1c i to iv (a crash inside the commit either way round, a crash after it, and option A's refusal), with an ablation arm. (S10) §0.4's identity fields add `epoch` and `seq` from the frame for a record that is not a result, and claim 1, §3.1 and §6.1 say so in the same words; §3.1 says a mark counting non-results counts holders, never airings (RFC-0001 R-INT-2, R-INT-4). (S11) §3.1's ingester rule reads "never derived from content (§0.2 claim 1): no body byte outside the stamped lineage", and the ingester stamps `summons_id` only on a record §6.1 makes a result; new case 2d; §9's encoding entry covers finding an inline item's lineage. Also from 🌿's notes: `station` is derived through the manifest; claim 1 names the holder set and cites §6.3's first named loss; the reference worker's result size is set per case; the opacity consequence includes never training-eligible. |
+| 9 | 2026-11-29 | 🍃 | **🌿's** review on #199 at `eae84796` (REQUEST_CHANGES; 🕯's commit boundary, S10 and S11 closed), as text only. (B1) §6.1's result test and §3.1's ingester rule now read, in the same words, "the slot holds filled (`succeeded` or `failed`, with publication `pending` or `published`) under that station key", because under option B a result can be on air while its slot still says `pending`; §6.1 says why. Case 2d gains a worker-station arm and a filled-but-pending control arm; new case 2e is case 2 in that window. (S12) §5.3 now states the outbox exactly as the code is at `8ee80d7` (unchanged through main): atomic replacement, but a directory-flush failure is caught and ignored, the write count is unchecked, the row holds at most 800 bytes and drops its text after the send. The pointer is now `built+tested` (`outbox.ts:285` with `outbound.test.ts:165`) for the write-ahead shape only. Option B's store is to add a real transaction, a checked full write, a flush failure that fails the commit, and a document kept with its slot; the commit is durable before any receipt or relay read. §5.3's open reuse question is reconciled. (S13) 1c i is restated at the commit boundary (each step before durable, for a transactional or a one-file store), with the ablation's outcome pinned; 1c ii is a flush-failure and short-write arm; claim 4's liveness cites 1c and counts a by-reference result published only when its document can be fetched. (S14) 1c iv says a failure record is sung and no result or document is published; 17 i, ii and iv are scoped to option B. (S15) Under option A, admission refuses a summons whose `result_bytes` plus its largest lineage cannot fit inline; the running example (lineage about 440 to 475 bytes, an estimate) is refused under A. Also: the document is kept with its slot and the station's expiry is recorded; only the document is served on the ledger plane; a mark counting non-results is now required to count holders; §9's slot entry names a station refusing plain sings on a result stream. |
 
 ---
 
