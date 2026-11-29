@@ -35,7 +35,9 @@ socket:
   full connections are not affected;
 - a clean stop emits ``bye``; a failure to start emits ``fatal`` (on stderr: no
   connection exists yet) and exits non-zero;
-- write-ahead: a datagram's or tick's records go out only after the safety state they
+- fair admission (#171): datagrams wait in ``intake.py``'s queues, filled by a thread that only reads the
+  socket, and are heard in its order, at most 32 per turn of the event loop;
+- write-ahead: the records of a turn's datagrams, or of a tick, go out only after the safety state they
   imply is saved. A failed save sends none of them and ends the run with ``fatal``
   (``state_not_durable``) and exit 1; the binding's supervision restarts it (§14.18.2).
 
@@ -55,12 +57,14 @@ import os
 import socket
 import stat
 import sys
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from . import runner
+from .intake import RCVBUF, Intake
 from .listener import Listener
 from .manifest import Manifest
 from .metadata import ProjectionError, Projector
@@ -73,6 +77,9 @@ WRITE_BOUND_S = 2.0       # a non-droppable record unwritten this long closes it
 WATCH_S = 0.05            # how often the write bound is checked
 TICK_MS = 250
 SHUTDOWN_FLUSH_S = 2.0    # how long a clean stop waits for `bye` to reach each connection
+HEAR_BATCH = 32           # datagrams of the queues heard per write-ahead batch and per turn of the event loop, and half as many of the slots
+RETRY_S = 0.02            # how soon what waits for a budget is looked at again
+SWITCH_S = 0.0005         # the interpreter's thread switch interval: how long a busy event loop may hold up the reader
 LOG_TYPES = ("hello", "fatal", "bye")   # records copied to stderr (no item text in any of them)
 SNAPSHOT_ENTRIES_MAX = 511          # entries per join snapshot (§14.18.3 BC-1b [PROPOSED DEFAULT])
 SNAPSHOT_BYTES_MAX = 1 << 20        # bytes of entry lines per join snapshot ([PROPOSED DEFAULT])
@@ -109,6 +116,7 @@ class DaemonConfig:
     snapshot_defer_s: float = SNAPSHOT_DEFER_S
     health_interval_ms: Optional[int] = HEALTH_INTERVAL_MS   # None: no periodic health (tests)
     tick_ms: Optional[int] = TICK_MS                         # None: no periodic tick (tests)
+    rcvbuf: int = RCVBUF
     log: Callable[[str], None] = field(default=lambda s: print(s, file=sys.stderr, flush=True))
 
 
@@ -234,6 +242,16 @@ class Daemon:
         self.emitter = Emitter(self.publish)
         self.receptor: Optional[Receptor] = None
         self.udp: Optional[socket.socket] = None
+        self.intake: Optional[Intake] = None
+        self._hear_at: Optional[asyncio.Handle] = None   # when the queued datagrams are heard next
+        # At most one intake turn is posted or running at a time, whoever posts it: the reader, the turn before it, or
+        # the retry timer (#177). The reader may empty and reopen a lane several thousand times while the event loop
+        # is busy; a callback for every reopen made those callbacks the backlog, and one beside the turn the loop
+        # schedules itself put each turn ahead of the writers of the one before. The flag crosses the reader/event-loop
+        # boundary under its own lock. It is set while a turn is posted or running and cleared only when a turn ends
+        # with nothing for the next one to do at once, so a new ready set can wake the loop again.
+        self._turn_lock = threading.Lock()
+        self._turn_pending = False
         self.server: Optional[asyncio.base_events.Server] = None
         self.meta_server: Optional[asyncio.base_events.Server] = None
         self._lease = None
@@ -465,8 +483,15 @@ class Daemon:
         except OSError as e:
             sock.close()
             raise StartError("bind_failed", f"{self.cfg.bind}: {e.strerror or e}") from None
-        sock.setblocking(False)
         return sock
+
+    def _make_intake(self, loop) -> Intake:
+        try:
+            return Intake(self.udp, self.receptor.lst.manifest, now_ms=runner.now_ms, rcvbuf=self.cfg.rcvbuf,
+                          wake=lambda: self._wake_from_reader(loop),
+                          failed=lambda e: self._from_reader(loop, self._fail, "internal", type(e).__name__))
+        except OSError as e:
+            raise StartError("bind_failed", f"{self.cfg.bind}: {e.strerror or e}") from None
 
     def _prepare_socket_path(self, path: str) -> None:
         d = os.path.dirname(os.path.abspath(path))
@@ -520,6 +545,7 @@ class Daemon:
             self.receptor = self._load()
             self.receptor.snapshots = self.snapshots
             self.udp = self._bind_udp()
+            self.intake = self.receptor.intake = self._make_intake(loop)
             self.receptor.bind = "%s:%d" % self.udp.getsockname()[:2]   # the port actually bound (port 0 in tests)
             try:
                 self.receptor.start(runner.now_ms())   # hello, then the first landing_state, after the save
@@ -531,16 +557,12 @@ class Daemon:
             self._cleanup_files()
             return 1
 
-        daemon = self
-
-        class Proto(asyncio.DatagramProtocol):
-            def datagram_received(self, data, addr):
-                daemon._call(daemon.receptor.hear, data, runner.now_ms())
-
-        transport, _ = await loop.create_datagram_endpoint(Proto, sock=self.udp)
+        switch = sys.getswitchinterval()
+        sys.setswitchinterval(min(switch, SWITCH_S))
+        self.intake.start()
         tasks.append(asyncio.create_task(self._watch()))
         if self.cfg.tick_ms:
-            tasks.append(asyncio.create_task(self._every(self.cfg.tick_ms, self.receptor.tick)))
+            tasks.append(asyncio.create_task(self._every(self.cfg.tick_ms, self._tick)))
         if self.cfg.health_interval_ms:
             tasks.append(asyncio.create_task(self._every(self.cfg.health_interval_ms, self.receptor.health)))
         self._stop = stop
@@ -551,7 +573,10 @@ class Daemon:
         finally:
             for t in tasks:
                 t.cancel()
-            transport.close()
+            self.intake.stop()
+            if self._hear_at is not None:
+                self._hear_at.cancel()
+            sys.setswitchinterval(switch)
             self.server.close()
             if self.meta_server is not None:
                 self.meta_server.close()
@@ -563,6 +588,70 @@ class Daemon:
             await self._flush_peers()
             self._cleanup_files()
         return 1 if self.failed else 0
+
+    @staticmethod
+    def _from_reader(loop, fn, *args) -> None:
+        try:
+            loop.call_soon_threadsafe(fn, *args)
+        except RuntimeError:
+            pass    # the loop has closed: the run is over
+
+    def _wake_from_reader(self, loop) -> None:
+        """Post an intake turn, unless one is posted or running already (#177).
+
+        ``Intake`` already wakes only when a queue changes from empty to ready.  Under a flood the event loop can
+        empty that queue between reader batches, though, and each reopen used to append another
+        ``call_soon_threadsafe`` turn.  Those turns ran ahead of the socket clients and made publication latency grow
+        with the flood's age.  Nor may one wait beside the turn the loop schedules itself: it ran next, before the
+        writers of what the turn before had published. A turn looks again when it ends (``_hear_queued``), so a
+        wake while one is posted or running loses nothing.
+        """
+        with self._turn_lock:
+            if self._turn_pending:
+                return
+            self._turn_pending = True
+        try:
+            loop.call_soon_threadsafe(self._hear_queued)
+        except RuntimeError:
+            with self._turn_lock:
+                self._turn_pending = False
+
+    def _retry(self) -> None:
+        """The retry timer's turn, unless the reader has posted one meanwhile: that one hears instead."""
+        with self._turn_lock:
+            if self._turn_pending:
+                return
+            self._turn_pending = True
+        self._hear_queued()
+
+    def _hear_queued(self) -> None:
+        """Hear one batch of what the intake has waiting, in its order, as one durable save. The loop gets its turn
+        between batches, however much waits: the next batch's turn is queued behind what this one woke, the writers
+        of what it published among them. Runs with ``_turn_pending`` set; that ends only when this turn has looked
+        and found nothing to hear at once."""
+        if self._hear_at is not None:
+            self._hear_at.cancel()
+            self._hear_at = None
+        if not self.intake.stopped:
+            self._call(self._hear_batch)
+        loop = asyncio.get_running_loop()
+        with self._turn_lock:     # what the reader places from now on, it wakes for itself
+            more = self.failed is None and not self.intake.stopped and self.intake.waiting()
+            self._turn_pending = soon = more and bool(self.intake.took)
+        if soon:
+            self._hear_at = loop.call_soon(self._hear_queued)
+        elif more:
+            self._hear_at = loop.call_later(RETRY_S, self._retry)
+
+    def _hear_batch(self) -> None:
+        batch = self.intake.take(HEAR_BATCH)
+        if not batch:
+            return
+        heard = self.receptor.hear_all([(t.data, t.at) for t in batch], runner.now_ms())
+        for t, h in zip(batch, heard):           # the save that covers them has landed
+            if h.kept and t.digest is not None:
+                self.intake.remember(t, h.ident, h.until, h.fresh)
+            self.intake.settle(t, h.verified, h.fresh)
 
     def _call(self, fn, *args) -> None:
         """Run a receptor step. A failed save (or any error in the record path) ends the run with `fatal`:
@@ -586,6 +675,11 @@ class Daemon:
         self.emitter.emit("fatal", reason=reason, detail=detail[:200])
         if self._stop is not None:
             self._stop.set()
+
+    def _tick(self, now_ms: int) -> None:
+        self.receptor.tick(now_ms)
+        self.intake.forget(now_ms)
+        self.intake.lapse()
 
     async def _every(self, period_ms: int, fn) -> None:
         while True:
