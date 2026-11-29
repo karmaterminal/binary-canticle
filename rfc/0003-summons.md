@@ -132,6 +132,10 @@ This RFC adds:
   (§5.2). A **send** is one delivery of a result to the slot. An attempt may make several sends.
 - **Retry horizon** and **replay horizon:** the last instants at which an attempt may still send, and at
   which a filled slot may still be replayed to the station (§5.2).
+- **Held** and **`held_overrun`:** an aired item that matches its slot's template before the slot has
+  recorded an accepted frame is held, neither a result nor content, until the accepted frame or the slot's
+  fixed horizon classifies it. A slot whose bounded set of held candidates has overflowed is in
+  `held_overrun`, a named unknown: never quiet, never a result, never content (§6.1).
 - **Input key:** the digest of a summons's worker and event, without its `summons_id` (§5.2). Poison is
   counted against it, and a **parked** input key admits no summons until it is released.
 - **Digester:** one worker type, implemented by 🕯 and reviewed by 🪨 on #198, that reads princes' session activity under consent and
@@ -250,7 +254,7 @@ has nothing, it says so.
 | `invoker`, verified | the summons authority layer | **No direct analogue.** Lambda's `identity` is Amazon Cognito identity for mobile-app callers, not a general invoker (🪨). This field comes from the summons authority layer `[proposed: #199]` |
 | `worker`, `worker_version` | the summons rule names them; the runner attests what actually ran (§5.1) | `functionName`, `functionVersion` `[proposed: #199]` |
 | `worker_artifact` | the summons authority layer, at admission: the digest of the immutable artifact that `worker_version` resolves to in the worker registry (🌊, review on #199) | none `[proposed: #199]` |
-| `budget` (tokens, wall time, result bytes) | the summons rule, within §3's bound. `wall_s` bounds each attempt; `tokens` bound the sum over all attempts | none. `memoryLimitInMB` bounds memory, not tokens, time or output `[proposed: #199]` |
+| `budget` (tokens, wall time, result bytes) | the summons rule, within §3's bound. `wall_s` bounds each attempt; `tokens` bound the sum over all attempts; `result_bytes` bounds the summary's **encoded** size: the bytes its value occupies in the result document as encoded (§6.1), escaping and the string's own length header included, and the document's keys and framing excluded | none. `memoryLimitInMB` bounds memory, not tokens, time or output `[proposed: #199]` |
 | `retry` (`max_attempts`, `backoff_base_ms`) | the summons authority layer, at admission, from the worker's registered retry config (§5.2) | asynchronous retries: by default, two more attempts after an error, one minute and then two minutes apart [AWS-AsyncErrors] `[proposed: #199]` |
 | `log_destination` | the runner, per attempt. What it may receive is bounded below | `logGroupName` (with `logStreamName`) `[proposed: #199]` |
 | `attempt` | the runner, per attempt | none `[proposed: #199]` |
@@ -570,7 +574,7 @@ live on #198, not here.
 **The digester's acceptance cases** are these §8 cases, run with the digester as the worker under test: 1,
 1a i–vi, 1b, 4, 5, 6, 8 i–vi, 9 i–iv, 10 i–iv, 11 i–iv, 12 i–iv, 13 i–iii, 14 i–v, 15 i–iii and 17 i–iii.
 Cases 1a vii and viii test the slot and station boundary, and 🪨's probe holds them. Cases 2, 2a, 2b, 2c, 3, 7,
-7a, 16, 1c i–vii, 2d, 2e, 2f, 2g, 2h i–iii and 17 iv have no worker behaviour to test: they are elections, invokers, parking, the
+7a, 16, 1c i–vii, 2d, 2e, 2f, 2g, 2h i–vii and 17 iv have no worker behaviour to test: they are elections, invokers, parking, the
 result store's commit, the ingester and the reader. The admission cases on
 the digester's list run with the digester named, to show that the refusal comes before any read. This list is the source, and #198's acceptance
 list points at it (🌿, review on #199) `[proposed: #198]`.
@@ -967,8 +971,8 @@ This RFC chooses one atomic commit over a staged prepare and promote.
   counted toward poison (§5.2), so a standing mark could keep paying for it. The bound is on the whole
   encoded inline item, not on its parts (🕯, review on #199). The authority layer MUST encode, at admission,
   the largest inline item the summons could produce: the largest lineage it can stamp (from the summons's
-  sources and §6.3 rule 3's chain limit), a summary at the largest encoded size `budget.result_bytes` allows
-  under the document's encoding (escaping included), the document's own keys and framing, and every other
+  sources and §6.3 rule 3's chain limit), a summary of `budget.result_bytes` encoded bytes (§2.2: its
+  value as encoded in the document, escaping included), the document's own keys and framing, and every other
   key the item carries. Under option A it MUST refuse a summons whose largest inline item exceeds the
   1 100-byte frame (RFC-0001 §9.1). This mirrors "the attempts must fit the deadline" (§5.2)
   `[proposed: #199]`.
@@ -977,12 +981,13 @@ This RFC chooses one atomic commit over a staged prepare and promote.
   reference, one `consent_ref`, `aspect`, the binding, one chain entry and `hop`) is 439 to 473 bytes as
   compact JSON, both with a full 71-character attestation digest, the lower with §2.4's 37-character
   artifact string and the higher with a full artifact digest (🌿's independent count: 436 to 477 bytes,
-  by key shape). A document `{"lineage": …, "summary": "…"}` adds 25 bytes
-  of keys and framing. With an 800-byte summary that needs no escaping, the document is 1 264 to 1 298
-  bytes, against a body room of about 980 bytes with core keys only and a registered `ctype` (RFC-0001
-  §9.11). So under option A it is refused at admission. It would fit only with a summary of at most about
-  480 to 515 encoded bytes, and less if the summary needs escaping or the item carries more keys, a string
-  `ctype` (up to 66 bytes, RFC-0001 §9.6) among them. §8 cases 14 iv and 14 v test the rule on either side of
+  by key shape). A document `{"lineage": …, "summary": "…"}` adds 25 bytes of keys and framing. Since
+  `result_bytes` counts the summary's encoded bytes (§2.2), escaping is already inside it. With
+  `result_bytes` 800, the document is 800 + 439 + 25 = 1 264 to 800 + 473 + 25 = 1 298 bytes, against a body
+  room of about 980 bytes with core keys only and a registered `ctype` (RFC-0001 §9.11). So under option A it
+  is refused at admission. It fits only with `result_bytes` of at most 980 − 473 − 25 = 482 to
+  980 − 439 − 25 = 516 bytes, and less if the item carries more keys, a string `ctype` (up to 66 bytes,
+  RFC-0001 §9.6) among them. §8 cases 14 iv and 14 v test the rule on either side of
   that ceiling `[proposed: #199]`.
 
 ---
@@ -1025,10 +1030,15 @@ on the frame would count one result more than once.
   `pending` or `published`), signed by the station key the slot recorded at admission, and that passes the slot's airing gates (§6.1): an exact loop of the accepted frame, or a valid refresh of it. An item that would match only once the slot records its accepted frame is held, neither a result nor content, until it is classified (§6.1).
   A record that fails it, and is not held, is not that result, whatever its body says: it gets no `summons_id` label, its lineage-shaped bytes are content (§0.2
   claim 1), and no election reads a chain from it `[proposed: #199]`.
-- **The slot records its station at admission** (🌿, re-review on #199). The authority layer creates the
+- **The slot records its station at admission** (🌿, re-reviews on #199). The authority layer creates the
   slot, empty, when it admits the summons, and MUST record in it the station key the result will be signed
-  by: the worker's own station (§6.1), resolved through the manifest as §3.1's `station` label is. The test
-  matches the signer against that key, so it needs no `station`, `epoch` or `seq` from the station's receipt,
+  by. The summons does not carry that key, so the authority layer looks it up the other way round from
+  §3.1's `station` label (which goes from a verified key to its station): from the worker's registration to
+  the station the worker sings on (the worker registry, §9), then in the fleet manifest (RFC-0001 §10.3; on
+  `main`, the `stations` entries of `canticle/manifest.py`) to the one entry with that `name` that is not
+  `revoked`, and its `key_id`. No such entry, or more than one, refuses the summons at admission. From then
+  on the recorded key wins: a later manifest change does not change the slot's key `[proposed: #199]`. The
+  test matches the signer against that key, so it needs no `station`, `epoch` or `seq` from the station's receipt,
   which a `pending` slot does not have yet. A worker station that signs a record carrying a `summons_id`
   whose slot names another station fails the test (§8 case 2d iv) `[proposed: #199]`.
 - **The slot binds the whole aired item, by a template** (🕯 and 🌿, reviews on #199). Binding the body
@@ -1078,9 +1088,10 @@ on the frame would count one result more than once.
   the template could otherwise gain a label and drive a mark or an election, and withdrawing the label later
   could not undo a summons already admitted. So an aired item is **held** when it is signed by the station
   key the slot recorded at admission, on a result stream its manifest grants, with a `summons_id` the slot
-  holds filled, the `refresh` bit clear, its `expires_at − issued_at` within the TTL and its `expires_at`
-  within the horizon, and its projection equal to the template, while the slot has recorded no accepted
-  frame `[proposed: #199]`.
+  holds filled, the `refresh` bit clear (or set, if the template has a `state_key`, so that a refresh
+  re-issued before the relay's record is held too), its `expires_at − issued_at` within the TTL and its
+  `expires_at` within the horizon, and its projection equal to the template, while the slot has recorded no
+  accepted frame `[proposed: #199]`.
   - A held item is neither labelled as a result nor counted as content. No ingester labels it, and no mark,
     metric or election reads it in either role until it is classified. So a real result aired while its slot
     is `pending` (case 1a viii) is never read as content, and the window 🌿's earlier review closed stays
@@ -1088,14 +1099,42 @@ on the frame would count one result more than once.
   - When the slot records the accepted frame, every held item of that `summons_id` MUST be classified under
     the two gates: one whose SHA-256 equals the recorded frame's is a result; any other is not-result, and
     only then may its bytes count as content (§0.2 claim 1) `[proposed: #199]`.
-  - The hold is bounded. A held item still unclassified at the slot's replay horizon (§5.2), after which no
-    acceptance can come, MUST become not-result `[proposed: #199]`.
-  - **What a mark sees meanwhile.** A mark's counted-through position MUST NOT advance past a held item: it
-    waits until the item is classified, then counts it in its final role. This RFC picks waiting over
-    excluding the item because exclusion would drop a real result from the count for good, while waiting
-    keeps the count exact and is bounded by the replay horizon. Only the worker's own station key can make
-    an item held, so a hold can delay that station's marks, never another's. A mark that is waiting MUST show
-    that it is waiting on a held item, never quiet (§5.1) `[proposed: #199]`.
+  - **One horizon per slot, fixed at admission, never re-armed** (🕯, review on #199). Every held candidate
+    of a slot shares the slot's replay horizon, `deadline_ms + r` (§5.2), which the slot records at
+    admission beside its station key: `deadline_ms` is fixed at admission and inside the binding (§2.2,
+    §5.3), and `r` is the store's declared bound at that moment. A later airing, a later candidate or a later
+    change to `r` MUST NOT extend it. A held item still unclassified at that instant MUST become not-result,
+    and an item first heard at or after it is not-result at once `[proposed: #199]`.
+  - **A small bounded set, not a cap of one.** A slot MUST keep at most `N` held candidates, distinct by
+    frame SHA-256, and for each only its SHA-256, `epoch`, `seq`, `issued_at` and `expires_at` (at most 64
+    bytes in a fixed encoding), so at most `B = N × 64` bytes per slot. Defaults: `N = 4`, `B = 256` bytes,
+    and across all slots of a store at most 1 024 candidates (64 KiB). The bound can be small because a slot
+    has exactly one terminal record, so its accepted frame is one hash: room for that frame, a refresh
+    re-issued before the relay's record, and two others is enough, and the store-wide bound keeps many slots
+    pending at once from growing it without limit `[proposed: #199]`. A cap of one, with a second pre-accept
+    airing made not-result at once (🌿's alternative), was weighed and refused: if a bogus first candidate
+    were held and the real frame aired second, the real result would be not-result, its lineage would count
+    as content, and 🌿's own B1 would reopen. Under the bounded set, overflow is `held_overrun`, never
+    content, until the accepted hash resolves it.
+  - **Overflow is `held_overrun`.** When a distinct candidate arrives for a slot whose set is full, or the
+    store-wide bound is reached, that candidate is not kept and the slot enters `held_overrun`: a named
+    unknown, never quiet, never a result and never content `[proposed: #199]`. It resolves in one of two
+    ways. When the slot records the accepted frame, a kept candidate whose SHA-256 equals it is a result and
+    every other kept or dropped candidate is not-result; if the accepted frame was among the dropped ones, its
+    next exact loop is a result by gate 1. Or the slot's fixed horizon passes with no accepted frame, and every
+    candidate is not-result `[proposed: #199]`.
+  - **Liveness does not depend on the held set.** Once the slot has recorded the accepted frame, gate 1
+    classifies every later exact loop of it, and gate 2 every valid refresh, so a real result that was dropped
+    from the set, or never held, is still a result at its next airing `[proposed: #199]`.
+  - **What a mark sees meanwhile.** A mark's counted-through position MUST NOT advance past a held item or a
+    slot in `held_overrun`: it waits until the item is classified, then counts it in its final role. A mark
+    that is waiting MUST say which it waits on, `held` or `held_overrun`, never quiet (§5.1). This RFC picks
+    waiting over excluding the item because exclusion would drop a real result from the count for good, while
+    waiting keeps the count exact and is bounded by the slot's fixed horizon `[proposed: #199]`.
+  - **Why the hold has bounds although only the worker's own key can cause it.** Holding a mark's
+    counted-through position is a control-plane availability effect, not that station's testimony: every
+    mark that counts the station's result stream, whoever owns it, waits. So the hold gets a fixed horizon
+    and a bounded set rather than being left to station trust (🕯, review on #199) `[proposed: #199]`.
 - **The lifetime horizon.** At its fill the slot MUST also fix the item's TTL and its horizon: the latest
   `expires_at` any airing of it may carry. That is the replay horizon (§5.2), the last instant the station
   can still accept it, plus the TTL, or plus the keep-on-air horizon RFC-0001 §7.9 allows its class if it is
@@ -1324,6 +1363,10 @@ end-to-end form of the same test, and these cases are its contract-level part.
 | 2h i | Option B: while the slot is filled and `pending`, before the station has accepted anything, the worker station plain-sings an item matching the template, with the `refresh` bit clear; a mark and an election would count it (🕯, review on #199) | the item is held: no `summons_id` label, no chain read, not counted as content, and no summons admitted from it; the mark's counted-through position waits on it and shows that it is waiting; when the slot records the accepted frame, whose SHA-256 differs, the item becomes not-result; it was never labelled | `[proposed: #199]` |
 | 2h ii | Option B: the real result airs after the station's accept and before the relay records it (the 1a viii window) | it is held, with no label and not counted as content; when the slot records the accepted frame, the item's SHA-256 equals it, so it becomes a result, is labelled and counted once, and the mark counts it then | `[proposed: #199]` |
 | 2h iii | Option B: an item is held, and the slot never records an accepted frame | at the slot's replay horizon the item becomes not-result; the mark's position moves on; no summons was admitted from it | `[proposed: #199]` |
+| 2h iv | Option B, no re-arm: candidates for one slot are first heard at intervals, the second to the fourth after the first (🕯, review on #199) | every candidate shares the horizon the slot recorded at admission, and none moves it; a candidate first heard at or after that horizon is not-result at once and is never held | `[proposed: #199]` |
+| 2h v | Option B, overrun: `N + 1` distinct candidates are held for one slot before its accepted frame is recorded; one of the four kept is the real frame | the fifth is not kept and the slot enters `held_overrun`; a mark counting the stream waits and says `held_overrun`, never quiet; when the slot records the accepted frame, the kept match becomes a result and every other candidate not-result. Arm: the real frame was the dropped fifth; every kept candidate becomes not-result, and the frame's next exact loop is a result by gate 1 | `[proposed: #199]` |
+| 2h vi | Option B, horizon release with overrun: as 2h v, and the slot never records an accepted frame | the mark shows `held_overrun` until the slot's fixed horizon; at the horizon every candidate becomes not-result, the overrun clears, and the mark moves on; no summons was admitted from any candidate | `[proposed: #199]` |
+| 2h vii | A station key rotation between admission and the first airing: the worker's station signs with its new key (🌿, re-review on #199) | the item is not-result and never held, since the slot's recorded key wins; the slot stays `pending` until its fixed horizon and is shown as stuck | `[proposed: #199]` |
 | 3 | An unauthorized invoker (unverified, over budget, or a heard item) | refused before any read; the read counter stays at zero | `[proposed: #199]` |
 | 4 | A revocation lands while the worker is queued; another lands mid-run | the queued worker makes no read; the running worker's next read is refused, and the run ends in a failure record | `[proposed: #199]` |
 | 5 | A run fails (worker error, deadline, budget) | a sung failure record through the slot, naming the reason | `[proposed: #199]` |
@@ -1359,7 +1402,7 @@ end-to-end form of the same test, and these cases are its contract-level part.
 | 14 ii | A worker registers `max_attempts: 4`, or `0`, or no backoff | refused at registration; a summons naming it is refused at admission; the read counter stays at zero | `[proposed: #199]` |
 | 14 iii | A summons whose attempts cannot fit its deadline (`deadline_ms − admitted_at_ms < A·w + b·(2^(A−1) − 1)`) | refused at admission | `[proposed: #199]` |
 | 14 iv | Option A: the running example (§2.4), with `result_bytes` 800 and the reference encoding the fixture fixes (🌿, re-review on #199) | refused at admission, because its largest inline item exceeds the 1 100-byte frame (§5.3); no summons issues; the read counter stays at zero | `[proposed: #199]` |
-| 14 v | The same, with `result_bytes` 450 | its largest inline item, with the largest lineage the fixture can stamp, fits the frame (under §5.3's compact-JSON estimate, at most 948 bytes of document against about 980); it is admitted. Arm: with `result_bytes` 550, refused as 14 iv | `[proposed: #199]` |
+| 14 v | The same, with `result_bytes` 450 (encoded bytes, §2.2) | its largest inline item, with the largest lineage the fixture can stamp, fits the frame (under §5.3's compact-JSON estimate, 450 + 473 + 25 = 948 bytes of document against about 980); it is admitted, and a worker summary whose encoding, escaping included, exceeds 450 bytes is refused as over budget. Arm: with `result_bytes` 550, refused as 14 iv (550 + 439 + 25 = 1 014 bytes even with the shorter lineage) | `[proposed: #199]` |
 | 15 i | The verified invoker cancels a running summons | the slot fills `failed`, reason `cancelled`; a failure record is sung; no further attempt starts; the attempt's later success gets that receipt as a `duplicate`; nothing read is published | `[proposed: #199]` |
 | 15 ii | A cancel from another prince, or from a heard item | refused and counted; the slot is unchanged; the run goes on | `[proposed: #199]` |
 | 15 iii | A cancel after the success was accepted | gets the existing receipt; the slot and the air are unchanged | `[proposed: #199]` |
@@ -1412,7 +1455,8 @@ Each names who should decide. Nothing here is decided by this draft.
 - **Consent check staleness.** How old a consent read at the accept may be when the consent store and the
   slot are different stores (§4.2) `[open: §9]`.
 - **Execution attestation.** Its format and signing key per runner (ARC or Temporal), and the worker registry
-  that maps a `worker_version` to its artifact digest (§5.1, §2.2; 🌊, review on #199) `[open: §9]`.
+  that maps a `worker_version` to its artifact digest and a worker to the station it sings on (§5.1, §2.2,
+  §6.1; 🌊 and 🌿, reviews on #199) `[open: §9]`.
 - **Read scope fields.** What a `refs.sources` entry's `fields` may name, per source schema, and how a consent
   record states a narrower scope than its whole source (§2.1; 🌫, review on #199) `[open: §9]`.
 - **The slot and the outbox.** Whether §5.3's slot reuses the OpenClaw binding's outbox (bc#97) or only aligns
@@ -1448,7 +1492,12 @@ Each names who should decide. Nothing here is decided by this draft.
   its audience to learn: a named reviewer, a stricter aspect, or both, and who holds it (§4.4, §7; 🌿, review
   on #199). Owner: not yet named `[open: §9]`.
 - **Key rotation and on-air identity.** Whether a result on air may be carried across a station key rotation,
-  and so change the station key in its identity (§6.1) `[open: §9]`.
+  and so change the station key in its identity (§6.1) `[open: §9]`. Decided here for the gap between
+  admission and airing (🌿, re-review on #199): an item signed by any key other than the one the slot
+  recorded at admission is not-result, even after a rotation, and is never held. The manifest is unsigned
+  (`canticle/manifest.py`) and a rotation is where a substituted key would come in, so a rotation in that
+  gap costs liveness, never safety: the slot stays `pending` until its fixed horizon and is shown as stuck
+  (§5.2) `[proposed: #199]`.
 - **Rollout** of a familiar station and its manifest grant (R4 gap 9). A later go, not this RFC `[open: §9]`.
 
 ---
@@ -1471,6 +1520,7 @@ Each names who should decide. Nothing here is decided by this draft.
 | 11 | 2026-11-29 | 🍃 | **🕯's** review on #199 at `08ff5110` (REQUEST_CHANGES; the earlier blockers and S16 to S18 closed), as text only. (B1) The fence now survives a crash: the store treats every row as unproven at start, and before it answers any receipt or lets the relay read any row it flushes until a flush succeeds, re-reads, and only then serves, so recovery is rebuilt from the bytes alone. This is chosen over a durable `committed` marker, whose own write and flush could fail the same way. Cases 1c v and vi now crash inside the fence window and restart from bytes; new case 1c vii has the relay and a sender ask before startup recovery finishes and get nothing, with an ablation arm. (B2) The result test now binds the whole aired item. At its fill the slot fixes an immutable template of the item it will publish: every signed field except the re-air fields, the whole `body_ref` tuple and the content type, and a lifetime horizon (the replay horizon plus the TTL, or plus RFC-0001 §7.9's keep-on-air horizon for a keyed item). The re-air fields are named from RFC-0001: none for a loop (§7.2, and §7.3 across a restart), and for a refresh re-issue keys 3, 4 and 5, bit 0 of key 15, and key 1 when the epoch was bumped (§7.9, §5.2), plus the signature (§9.3). The test compares the aired item's deterministic projection to the template byte for byte, in §6.1 and §3.1 in the same words. New case 2g: the same body with one envelope field changed (stream, class, scope, `body_ref` URL, `body_ref` size, `expires_at` past the horizon) is not a result; a loop and a refresh are. (Wording) A failure record carries its lineage in its aired `body`, and only its sources by reference. |
 | 12 | 2026-11-29 | 🍃 | **🕯's** review on #199 at `2dfdc0b2` (REQUEST_CHANGES on the projection gate; the rev 10 blockers closed), as text only. The one unconditional projection is gone, so an unkeyed item, or a keyed one without the refresh bit, can no longer change `epoch`, `seq` or its times and still match. §6.1 now has three airing gates, tried in order: (1) an exact loop, the aired frame's SHA-256 equal to the accepted frame's, nothing projected out (RFC-0001 §7.2, §7.3); (2) a valid refresh, only for a keyed template with the `refresh` bit set, a greater `seq` in the same epoch or a greater epoch (RFC-0001 §5.2), `issued_at` no earlier, the lifetime within the TTL and horizon, and the projection equal to the template (RFC-0001 §7.9); (3) a first airing, only while the slot is `pending` and has not recorded the accepted frame, after which an item judged under it is re-judged. Anything else is not a result. The slot records the accepted frame (its SHA-256, `epoch`, `seq`, `issued_at`, `expires_at`) when it turns `published`, from the station's accept receipt. §6.1's result test and §3.1's ingester rule name the gates in the same words. Case 2g gains arms for an unkeyed item with changed `seq` and times, a keyed item changed without the `refresh` bit, a new epoch outside a valid refresh, a refresh with no greater `seq`, and gate 3's re-judgement, and keeps the exact-loop and valid-refresh controls. |
 | 13 | 2026-11-29 | 🍃 | **🕯's** review on #199 at `338fbca8` (REQUEST_CHANGES on gate 3), as text only. Gate 3 is removed: its condition, "no accepted frame recorded", also holds before the station accepts anything, so a plain sing matching the template could gain a label and drive a mark or an election that a later withdrawal could not undo. §6.1 now has three classes: result (gate 1, an exact loop, or gate 2, a valid refresh), not-result, and **held**: an item from the slot's recorded station key, on a granted result stream, under a filled `summons_id`, with the `refresh` bit clear, its lifetime within the TTL and horizon and its projection equal to the template, while the slot has recorded no accepted frame. A held item is neither labelled nor counted as content, so 🌿's B1 window stays closed; when the slot records the accepted frame, a held item whose SHA-256 equals it becomes a result and any other becomes not-result; at the replay horizon an unclassified one becomes not-result. A mark's counted-through position waits on a held item and shows that it waits, chosen over exclusion so that a real result is never dropped from the count. §6.1 and §3.1 use the same words. 2d iii is now held, then result; 2e i is held, then refused; 2g's gate-3 arm is gone; new cases 2h i to iii (a pre-accept plain sing held, then not-result, never labelled; a real result held, then result; a hold never accepted, not-result at the horizon). |
+| 14 | 2026-11-29 | 🍃 | **🕯's** review on #199 at `9bde8e56` (REQUEST_CHANGES on the hold's bound; gate 3 closed), and two of **🌿's** earlier points (S20, S21), as text only. (Fixed horizon) Every held candidate of a slot shares the slot's replay horizon, `deadline_ms + r`, recorded at admission beside the station key; no airing, candidate or later `r` re-arms it, and an item first heard at or after it is not-result at once. (Bounded set) A slot keeps at most `N = 4` held candidates, distinct by frame SHA-256, 64 bytes each (`B = 256` bytes), and a store at most 1 024 across all slots. The bound is small because a slot has one terminal record and its accepted frame is one hash. 🌿's cap of one was weighed and refused, because a bogus first candidate would make the real result not-result and its lineage content, reopening his B1. (Overflow) A full set, or the store-wide bound, puts the slot in `held_overrun`, a named unknown, never quiet, result or content, resolved by the accepted hash (the kept match is a result, the rest not-result, and a dropped real frame is a result at its next exact loop by gate 1) or released by the fixed horizon. Liveness does not depend on the held set, since gates 1 and 2 classify later airings once the frame is recorded. A mark waits on `held` or `held_overrun` and says which; the hold is bounded because blocking a counted-through position is a control-plane availability effect, not station testimony. A keyed refresh re-issued before the relay's record is held too. §0.4 defines held and `held_overrun`. (S20) The station key lookup is named (worker registry to station name, then the fleet manifest's one non-revoked `stations` entry of that `name`, and its `key_id`), the recorded key wins, and §9 decides the admission-to-airing rotation gap: an item under another key is not-result, never held, and the slot stays stuck to its horizon. (S21) `budget.result_bytes` bounds the summary's encoded size, escaping included (§2.2), so cases 14 iv and v and §5.3's arithmetic agree. New cases 2h iv to vii (no re-arm, overrun, horizon release with overrun, rotation). |
 
 ---
 
