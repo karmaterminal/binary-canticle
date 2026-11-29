@@ -6,9 +6,11 @@ nothing to be done.
 **Verdict.** `canticle dns-find --where KEY=PATTERN` and `dns_browse.find(domain, predicates, manifest=…,
 query=…)` answer "who sings `ops.*`?" and "where is key `21fe…`?" over the existing read-only browse, with every
 browse guarantee kept. They can't answer "who sings class `alarm` on `ops.*`?". No class is published per
-stream anywhere: not in TXT, not in the beacon. That needs a registration-side change (below), not code. On the
-live pair, the one enrolled instance is legacy and carries none of §13.2's keys, so nothing on the live pair is
-findable by predicate yet.
+stream anywhere: not in TXT, not in the beacon. That needs a registration-side change (below), not code.
+Nothing on the live pair is findable yet, and what keeps it so is the reader's manifest (§ Registration): the one
+enrolled instance, `frond-gloss`, has no `public_streams` there, and the only station that has them,
+`bellwether-elliott`, has no PTR. The instance's legacy TXT carries none of §13.2's keys, which would only leave
+its row unverified.
 
 ## Refs
 
@@ -228,7 +230,8 @@ The full list, for a row whose TXT is also cross-checked:
 
 **What gates it.**
 
-- **bootstrap#1872** (open, source only, head `ba43623c`) moves *zone-transfer* trust from address to TSIG in
+- **bootstrap#1872** (merged 2026-11-29 as `364a3d1c`, from the head `ba43623c` read above; source only: no key
+  made, nothing applied live) moves *zone-transfer* trust from address to TSIG in
   three stages (`ip` → `ip+tsig` → `tsig-secondary` → `tsig`), one stage per run, each with 🌊's GO. It makes
   `ip` the default, so `next`, and with it the canticle zone, can be applied without the `zone-transfer` key.
   It must not change the zones in the same run. It doesn't touch the registration keys, which are a separate
@@ -239,11 +242,12 @@ The full list, for a row whose TXT is also cross-checked:
   shared `canticle-register` stays the only live writer until they exist. Per RFC-0002 §2.8, that waits on 🕯's
   answer about where the earlier keys were made.
 
-**Blockers, in order, with owners.**
+**Blockers to a verified (TXT-cross-checked) row, in order, with owners.** Being found at all waits on row 5
+alone, as above.
 
 | # | blocker | owner |
 | --- | --- | --- |
-| 1 | review and merge bootstrap#1872 | 🌊 (GO); author: the scribe |
+| 1 | bootstrap#1872: merged 2026-11-29 as `364a3d1c`, source only (no key made, nothing applied live) | done; author: the scribe |
 | 2 | apply `next` at `ip` (FLEET-DNS step 3), creating the child zone and seeding the eight PTRs | 🌊 (GO); the scribe's deployment reconcile (RFC-0002 Appendix C) |
 | 3 | make and place the `canticle-<host>` keys, and decide what happens to the shared live key | 🪨 (custody), after 🕯's answer |
 | 4 | each host registers its own stations (FLEET-DNS step 4) | each seat's owner |
