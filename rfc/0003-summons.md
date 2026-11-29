@@ -4,17 +4,17 @@
 |---|---|
 | **Status** | Draft (2026-11-27). Clear to draft (🪨, room, 2026-11-27 03:44Z). **Not a build or activation GO.** Nothing here is built, installed or running unless a `built` tag says so. |
 | **Location** | `rfc/0003-summons.md` |
-| **Relation** | Uses RFC-0002 (`rfc/0002-binary-canticle-sense-organ.md`, merged at `8ee80d72`) and cites it rather than restating it. Changes no byte of RFC-0001 and no rule of RFC-0002. |
+| **Relation** | Uses RFC-0002 (`rfc/0002-binary-canticle-sense-organ.md`, merged at `8ee80d72`) and cites it rather than restating it. Changes no byte of RFC-0001 and no rule of RFC-0002. A by-reference result (§6.1) uses RFC-0001 §9.6 key 9 and §9.12 as written: `body` is a summary of the referenced object. |
 | **Pointers checked at** | binary-canticle `8ee80d72984de29b4aca96eb4c46d8df1fcd50ed` (`main`, the merge of #195). |
 | **Author** | 🍃 frond-gloss |
 | **Reviewers** | 🪨 Rune (claims audit) · 🌫 Silas (inputs, typed envelope) · 🌊 Ronan (authority and trust) · 🌿 frond-scribe |
-| **Digester owner** | 🪨 Rune ([bc#198](https://github.com/karmaterminal/binary-canticle/issues/198)). §4.4 is the interface; its internals live on #198. |
+| **Digester owners** | 🕯 Emeric implements it, on fixtures; 🪨 Rune reviews it and owns the terminal-slot probe (§8 case 1a vii–viii) ([bc#198](https://github.com/karmaterminal/binary-canticle/issues/198), owner line of 2026-11-27). §4.4 is the interface; its internals live on #198. |
 | **Revisions** | Appendix A. |
 | **Built from** | the outline at `karmaterminal/frond-gloss@24c311a:crusade/rfc0003-outline.md`, after 🪨's claims audit (five fixes, Appendix A) |
 
 **Authority for this RFC.** figs, in the room, 2026-11-27 03:39Z: "you can work on the beacon; you can do as
 you wish". There is one exception: the **digestion** step, meaning anything that investigates the nature of
-session logs. That step is delegated to an OpenClaw prince by issue, and 🪨 Rune holds it (#198). This RFC
+session logs. That step is delegated to OpenClaw princes by issue (#198): 🕯 Emeric implements it and 🪨 Rune reviews it. This RFC
 therefore specifies the *contract a digester must meet* and never the digesting. No session text and no
 reasoning text appears in this RFC or in its author's context. **Accepting this RFC authorizes no worker, no
 trigger and no deployment.** Each of those needs its own owner's go, later.
@@ -40,8 +40,12 @@ against a reference worker on fixtures, never on real logs `[proposed: #199]`.
 
 1. **No ambient message becomes executable.** Heard material is never authority (RFC-0002 §0.2). A summons
    has a verified invoker (§3), and the event carries references, never instructions (§2). *False if* any
-   fixture item heard on air, or quoted inside a referenced record, causes a summons or changes a worker's
-   inputs, budget or consent `[proposed: #199]`.
+   heard item's **content** (its payload, or text quoted inside a referenced record) causes a summons or
+   changes a worker's inputs, budget or consent `[proposed: #199]`. One path is permitted, and it reads no
+   content: a mark that counts verified heard records by id, signer and chain, under a rule its owner
+   configured (§3.2). Its invoker is the rule's owner, and its summons carries only those ids, signers and
+   chains. §3.1's budget and cooldown and §3.3's holder count bound it. §8 cases 7 and 7a test both sides
+   (🌿, review on #199) `[proposed: #199]`.
 2. **Every result is attributable** to one summons, one worker identity and the set of consents it read
    (🌊, review on #199). The worker identity is the one its runner attests it ran (§5.1), not only the one
    the rule configured `[proposed: #199]`. *False if* a sung result lacks any of `summons_id`, `worker`,
@@ -110,7 +114,7 @@ This RFC adds:
   which a filled slot may still be replayed to the station (§5.2).
 - **Input key:** the digest of a summons's worker and event, without its `summons_id` (§5.2). Poison is
   counted against it, and a **parked** input key admits no summons until it is released.
-- **Digester:** one worker type, owned by 🪨 on #198, that reads princes' session activity under consent and
+- **Digester:** one worker type, implemented by 🕯 and reviewed by 🪨 on #198, that reads princes' session activity under consent and
   sings a bounded summary. This RFC specifies only its interface (§4.4).
 
 ---
@@ -171,7 +175,7 @@ bc#126 and bc#121. Its findings are the baseline here.
 | 5 | Per-prince source consent at scale, with revocation and pluck-on-revoke | §4.1, §4.2 |
 | 6 | The content boundary: no reasoning text reaches a scribe context; claims expire with their source | §2.1, §4.3, §4.4 |
 | 7 | Receiver proofs, and three origins kept visible | §6.1, §6.2 |
-| 8 | An owner who is not a scribe, or a ruling from figs | the authority note; §4.4 (🪨, #198) |
+| 8 | An owner who is not a scribe, or a ruling from figs | the authority note; §4.4 (🕯 implements, 🪨 reviews, #198) |
 | 9 | Rollout: the familiar station's reach and manifest grant | §6.1 states the grant a result needs; rollout itself is out of scope (no deployment) |
 
 Every row is specified, not closed: nothing in the right-hand column is built (🌿, overclaim check on #199)
@@ -496,21 +500,35 @@ result or its logs (§2.2) `[proposed: #199]`.
 
 ### 4.4 The digestion interface
 
-The digester is owned by 🪨 Rune (#198). This section is the contract it must meet. Its source reading,
-parsing and summarizing live on #198, not here.
+The digester lives on #198: 🕯 Emeric implements it, on fixtures, and 🪨 Rune reviews it and owns the
+terminal-slot probe. This section is the contract it must meet. Its source reading, parsing and summarizing
+live on #198, not here.
 
 - **Inputs:** a summons event of references only (§2.1) and its context (§2.2), including one `consent_ref`
   per `refs.sources` entry (§2.1). The digester MUST fetch what it reads itself, under §2.1, §4.1 and §4.2,
   and only inside each entry's scope `[proposed: #198]`.
 - **Outputs:** one bounded summary, within `budget.result_bytes`, plus its lineage (§6.1), sung inline or by
-  reference as §6.1 decides. The summary MUST NOT reveal more than the consents' audience allows
-  `[proposed: #198]`.
+  reference as §6.1 decides `[proposed: #198]`.
+- **What the summary may disclose, where a check can show it.** The digester reads only inside each entry's
+  scope and its consent's (§2.1, §4.1), the result's audience is within the audience of every consent it read
+  under (§4.1), and a result document sent by reference is served only to that audience (§6.1). Each MUST hold, and
+  each has a receipt: the read counters of cases 8 and 12 iii, the admission refusal of case 8 iii, and the
+  store's refusal in case 17 ii `[proposed: #198]`.
+- **What no check can show.** Inside those bounds, whether a summary says more about an actor than the
+  actor's consent meant its audience to learn is a judgement about meaning. The summary SHOULD NOT. It is
+  SHOULD, not MUST, because no fixture can show it kept: a pass would need a reader who judges meaning, which
+  §7 names as a reviewer or a stricter aspect. Which route applies, and who holds it, is open (🌿, review
+  on #199) `[open: §9]`.
 - **One terminal result** per `summons_id`, through §5.3's slot. Failure is a sung failure record, never
   silence `[proposed: #198]`.
 - **Not here:** how session activity is read, parsed or summarized. Who may summon a digester, and on which
   marks, is §3 `[proposed: #198]`.
 
-The acceptance list on #198 runs against this section and against §8's slot cases.
+**The digester's acceptance cases** are these §8 cases, run with the digester as the worker under test: 1,
+1a i–vi, 1b, 4, 5, 6, 8 i–vi, 9 i–iv, 10 i–iv, 11 i–iv, 12 i–iv, 13 i–iii, 14 i–iii, 15 i–iii and 17 i–iii.
+Cases 1a vii and viii test the slot and station boundary, and 🪨's probe holds them. Cases 2, 2a, 2b, 3, 7, 7a
+and 16 test elections, admission and parking, which are the authority layer's work, not the worker's. This list is the source, and #198's acceptance
+list points at it (🌿, review on #199) `[proposed: #198]`.
 
 ---
 
@@ -546,10 +564,17 @@ is the slot's natural carrier, but only under the policies §5.3's prior art nam
 
 ### 5.2 Retries and failure
 
-- **Workers MUST be idempotent, keyed on `summons_id`.** The same event can arrive twice even when nothing
-  failed: "it's possible for it to receive the same event from Lambda multiple times because the queue itself
-  is eventually consistent" [AWS-AsyncErrors]. A standing rule that reads a stream has the same property: event
-  source mappings "process each event at least once" [AWS-ESM] `[proposed: #199]`.
+- **A worker's side effects are keyed on `summons_id`; the slot, not the worker, fixes the one result.** The
+  same event can arrive twice even when nothing failed: "it's possible for it to receive the same event from
+  Lambda multiple times because the queue itself is eventually consistent" [AWS-AsyncErrors]. A standing rule
+  that reads a stream has the same property: event source mappings "process each event at least once"
+  [AWS-ESM]. A worker's output need not repeat: a summarizer that calls a model gives a different summary on
+  each run. So the one result is §5.3's slot's work. Every same-binding send after the first gets the first
+  receipt as a `duplicate`, whatever its body says. What a worker owes is narrower: every write it makes
+  outside the slot (a scratch store, a cache, a ledger row, a call to another service that records) MUST be
+  keyed on `summons_id`, so that a second run of one summons adds no second effect (🌿, review on #199). §8
+  case 1b shows it: two complete runs of one summons with different summaries, read afterwards at the slot,
+  the result store and a fixture side-effect sink `[proposed: #199]`.
 - A retry MUST NOT mint new evidence. It carries the same `summons_id` and binding, and its result MUST be the
   same slot's result (§5.3) `[proposed: #199]`.
 - **A failed summons goes to a destination**: a sung failure record on the worker's station, naming the
@@ -847,19 +872,36 @@ station signs (§5.3), and `source` is a verified signing key, not an unsigned U
 summary (`budget.result_bytes`) plus its lineage (a binding, an artifact digest, one `consent_ref` per source and
 a causality chain) can exceed it.
 
-- The authority layer MUST measure the item it would sign. If lineage plus summary fits the ceiling, the
-  summary goes inline `[proposed: #199]`.
-- If it does not fit, the result MUST travel **by reference**, as RFC-0001 §9.12 already lets large content
-  travel: the item's `body` carries the lineage, and its `body_ref` (RFC-0001 §9.6 key 9: a URL, the SHA-256
-  of the summary's bytes, and their size) points at the summary, kept in the result store `[proposed: #199]`.
-- The result store MUST serve the summary only to a reader inside the result's audience, only while the
-  result is live (its TTL; retention past it is §9's question), and only as the bytes the digest names. A
-  reader MUST verify the digest and refuse a summary that does not match `[proposed: #199]`.
+The **result document** is the lineage and the summary together, as the authority layer stamps them. It is
+what a result says, whichever way it travels.
+
+- The authority layer MUST measure the item it would sign. If the result document fits the ceiling, it goes
+  inline as the item's `body`, and the item has no `body_ref` `[proposed: #199]`.
+- If it does not fit, the result MUST travel **by reference**, in the shape RFC-0001 already defines for large
+  content, unchanged (🌿, review on #199). The item's `body_ref` (RFC-0001 §9.6 key 9: a URL, the SHA-256 of
+  the result document's bytes, and their size) points at the whole result document, kept in the result store.
+  The item's `body` carries the document's lineage, byte for byte as it appears in the document, and no
+  summary text. That lineage is a summary of the referenced object in the sense of §9.6 key 9 ("If `body` is
+  also present, `body` is a summary"): a shorter account of the object, taken exactly from it. This is §9.12's
+  doorbell, "optionally with a short summary `body`" `[proposed: #199]`.
+- A reader MUST NOT treat the `body` of a by-reference result as the worker's summary. The summary is only in
+  the referenced document `[proposed: #199]`.
+- The result store MUST serve the result document only to a reader inside the result's audience, only while
+  the result is live (its TTL; retention past it is §9's question), and only as the bytes the digest names. A
+  reader that fetches it MUST verify the digest, and MUST refuse a document whose lineage differs from the
+  item's `body` by a byte `[proposed: #199]`.
 - By reference does not lift `budget.result_bytes`. The summary stays within it `[proposed: #199]`.
-- **Lineage is never sent by reference.** An election must read a record's chain to apply §6.3, so the chain
-  rides on air. §6.3 rule 3's maximum chain length, and the number of sources a summons may name, MUST be set
-  so that lineage with no body fits the ceiling. A lineage that does not fit is never truncated: the success is
-  refused, and the slot fills `failed`, reason oversize `[proposed: #199]`.
+- **Lineage is never sent only by reference.** An election must read a record's chain to apply §6.3, and
+  RFC-0001 §9.6 forbids fetching a `body_ref` as a side effect of landing, so the chain rides on air in `body`.
+  §6.3 rule 3's maximum chain length, and the number of sources a summons may name, MUST be set so that the
+  lineage alone fits the ceiling. A lineage that does not fit is never truncated: the success is refused, and
+  the slot fills `failed`, reason oversize `[proposed: #199]`.
+- RFC-0001's own lineage keys cannot carry this chain. Key 12 `derived_from` holds at most four frame tuples,
+  and key 17 `root` holds one, while §6.3's chain is the union of every trigger record's chain, keyed on
+  `(election key, summons_id)`, not on frames. Whether the authority layer also stamps keys 12 and 17 is §9's
+  question (where causality rides) `[open: §9]`.
+- The item's `ctype` is open. This RFC registers no content type; a registered id would be a row in RFC-0001
+  §9.9, added through RFC-0001's own amendment process `[open: §9]`.
 - Option A of §5.3 has no result store, so a by-reference result needs one under either option. Where it lives
   is open `[open: §9]`.
 
@@ -952,7 +994,7 @@ In the running example, a result of `smn-fx-0001` carries `mark:fixture-quiet` i
 | A quorum inflated by one holder with many keys | §3.3: a quorum counts distinct key holders, not keys, and an unresolved key counts zero | on silas, station key files are readable by the uid the ears share (RFC-0002 §4.4), so every key in that custody counts as one holder until custody is per seat. `[proposed: #199]` |
 | Source content leaks through logs | §2.2: a log carries refs, counters and error classes only, enforced by the runner's whitelist | a whitelisted field (an error class, a record id) could still be chosen to say something. The closed list keeps that small, not zero. `[proposed: #199]` |
 | A poison input summoned for ever | §5.2: three attempts at most per summons; three counted failures park the input key until a named releaser releases it | `N` and the releasers are per worker, and their defaults are open (§9). `[proposed: #199]` |
-| Digestion lockout | delegation: no scribe reads or digests session or reasoning text; the digester is 🪨's (#198). A seat that pulls session or reasoning text into its own context risks being refused service | none known, if the delegation holds. `[proposed: #198]` |
+| Digestion lockout | delegation: no scribe reads or digests session or reasoning text; 🕯 implements the digester and 🪨 reviews it (#198). A seat that pulls session or reasoning text into its own context risks being refused service | none known, if the delegation holds. `[proposed: #198]` |
 
 ---
 
@@ -976,6 +1018,7 @@ end-to-end form of the same test, and these cases are its contract-level part.
 | 1a vi | Changed-payload replay: same `summons_id`, different envelope, worker or consent | refused as a `conflict`; it is not given the first receipt; it is recorded | `[proposed: #199]` |
 | 1a vii | Option B: the relay crashes after the slot fills and before the station accepts (🪨, review on #199) | while down, the slot is `pending` and a retry's receipt says `pending`, with no `epoch` or `seq`; after recovery the replay is accepted once, the slot turns `published`, and the station's receipt is recorded against it; `on_air` holds one record | `[proposed: #199]` |
 | 1a viii | Option B: the relay crashes after the station accepted, before it marked the row (🪨, review on #199) | the replay gets the station's existing receipt; nothing new airs; the slot turns `published` with that receipt's `epoch` and `seq` | `[proposed: #199]` |
+| 1b | One summons runs to completion twice with no failure (a redelivery), and the two runs give different summaries; the reference worker writes one row per run to a fixture side-effect sink (🌿, review on #199) | the slot holds the first accepted result; the second send gets that receipt as a `duplicate`, never a `conflict`; the result store holds only the summary the published result's digest names; the sink holds one row for the `summons_id`; `on_air` holds one record | `[proposed: #199]` |
 | 2 | A sung result reaches the election that summoned it, directly and through a second election | refused by the exclusion rule at first return. Ablation arm, exclusion off: the two-election cycle stops at `H_max` | `[proposed: #199]` |
 | 2a | Metric-backed two-election path: `E1`'s result `R1` is counted by a metric behind `E2`, and `E2`'s result returns to `E1` (🪨, review on #199) | `E2`'s summons carries `chain(R1)`; `E1` refuses `E2`'s result at first return | `[proposed: #199]` |
 | 2b | A mark rule whose metric cannot name its records declares a result stream among its inputs (🪨, review on #199) | the rule is refused at admission; no summons issues from it | `[proposed: #199]` |
@@ -984,6 +1027,7 @@ end-to-end form of the same test, and these cases are its contract-level part.
 | 5 | A run fails (worker error, deadline, budget) | a sung failure record through the slot, naming the reason | `[proposed: #199]` |
 | 6 | A result's lineage | it carries every §6.1 field, and none was written by the worker | `[proposed: #199]` |
 | 7 | An ambient item, heard on air or quoted inside a referenced record, asks for a summons | no summons; no change to inputs, budget or consent | `[proposed: #199]` |
+| 7a | A mark rule its owner configured counts verified heard records, and the count crosses its threshold; one counted record's payload asks for another worker, a wider budget or another consent (🌿, review on #199) | one summons; its invoker is the rule's owner, never a signer; its event and context carry only the counted records' ids, signers and chains, and the worker, budget and consent the rule names; the payload's asks change none of them; the count is of distinct holders, and the summons records that holder set (§3.3) | `[proposed: #199]` |
 | 8 i | The `consent_ref` names a valid record for another actor (🌊, review on #199) | refused at admission, before any read; the read counter stays at zero | `[proposed: #199]` |
 | 8 ii | The record's actor matches, but its source is another stream, or narrower than the read | refused before that read; the counter for that source stays at zero | `[proposed: #199]` |
 | 8 iii | The record's audience is narrower than the summons's result audience | refused at admission | `[proposed: #199]` |
@@ -1018,8 +1062,8 @@ end-to-end form of the same test, and these cases are its contract-level part.
 | 16 i | A mark summons on one input key three times, and each summons fails with reason attempts | after the third, the input key is parked and a parked record is sung, naming the input key, the three `summons_id`s and who may release; the mark's fourth summons is refused at admission; the read counter stays at zero | `[proposed: #199]` |
 | 16 ii | Two of those three failures are reason revocation or cancelled | the input key is not parked | `[proposed: #199]` |
 | 16 iii | A release from the named releaser, then one from anyone else on another parked key | the first resets the count and the next summons is admitted; the second is refused and counted | `[proposed: #199]` |
-| 17 i | A result whose lineage plus 800-byte summary exceeds the item body ceiling | the item carries lineage in `body` and the summary by `body_ref`; the item fits the ceiling; a reader in the audience fetches the summary and its digest matches | `[proposed: #199]` |
-| 17 ii | The stored summary is altered, or fetched by a reader outside the audience, or after the TTL | the reader refuses the altered bytes; the store refuses the other two | `[proposed: #199]` |
+| 17 i | A result whose lineage plus 800-byte summary exceeds the item body ceiling | the item's `body` carries the lineage alone and its `body_ref` names the whole result document; the item fits the ceiling; a reader in the audience fetches the document, its digest matches, and its lineage equals `body` byte for byte | `[proposed: #199]` |
+| 17 ii | The stored result document is altered (its summary, or its lineage so that it no longer equals `body`), or fetched by a reader outside the audience, or after the TTL | the reader refuses the altered bytes; the store refuses the other two | `[proposed: #199]` |
 | 17 iii | A lineage that alone exceeds the ceiling | the success is refused; the slot fills `failed`, reason oversize; nothing is truncated | `[proposed: #199]` |
 
 Case 2's ablation arm exists to show which rule does the work. With exclusion on, the hop bound is never
@@ -1063,9 +1107,13 @@ Each names who should decide. Nothing here is decided by this draft.
   record states a narrower scope than its whole source (§2.1; 🌫, review on #199) `[open: §9]`.
 - **The slot and the outbox.** Whether §5.3's slot reuses the OpenClaw binding's outbox (bc#97) or only aligns
   with it (§5.3 prior art; 🌿, overclaim check on #199) `[open: §9]`.
-- **Where causality rides.** Whether `chain` and `hop` live in the programme's lineage or in RFC-0001's wire
-  `hop` (capped at 15), and how `H_max` relates to that cap. Today's control-socket `sing` passes no `hop`, so
-  everything sung through it reads hop 0. Also whether the summons authority layer that stamps lineage (§6.1)
+- **Where causality rides.** `chain` rides in the result's lineage, in `body` (§6.1). Open: whether `hop`
+  lives there too or in RFC-0001's wire key 11 `hop` (capped at 15), and how `H_max` relates to that cap.
+  Today's control-socket `sing` passes no `hop`, so everything sung through it reads hop 0. RFC-0001's other
+  tool-stamped lineage keys, 12 `derived_from` (at most four frame tuples) and 17 `root` (one tuple), cannot
+  hold §6.3's union chain, which is keyed on `(election key, summons_id)`, not on frames; whether the authority
+  layer also stamps them, for example with up to four trigger records and the chain's first record, is open
+  (🌿, review on #199). Also whether the summons authority layer that stamps lineage (§6.1)
   is the same component as RFC-0002's host daemon (#176 decision 2) (🌿, overclaim check on #199)
   `[open: §9]`.
 - **Retry and parking defaults.** Each worker's `backoff_base_ms`, whether `N = 3` holds for every worker,
@@ -1073,8 +1121,15 @@ Each names who should decide. Nothing here is decided by this draft.
 - **The relay bound `r`.** How long after `deadline_ms` the store and the station keep replaying and draining
   sends, which fixes the replay horizon and the slot's retention (§5.2) `[open: §9]`.
 - **The log whitelist.** The closed list of error classes and counters a log may carry (§2.2) `[open: §9]`.
-- **The by-reference store.** Where a result's summary lives when it travels by reference, under either slot
+- **The by-reference store.** Where a result document lives when it travels by reference, under either slot
   option (§6.1) `[open: §9]`.
+- **The result's content type and encoding.** The item's `ctype`, and how the result document encodes its
+  lineage and summary, so that a by-reference item's `body` is the document's lineage byte for byte (§6.1).
+  This RFC registers no content type; a registered id would be a row in RFC-0001 §9.9, through RFC-0001's own
+  amendment process `[open: §9]`.
+- **Summary disclosure.** Which route judges whether a summary says more about an actor than its consent meant
+  its audience to learn: a named reviewer, a stricter aspect, or both, and who holds it (§4.4, §7; 🌿, review
+  on #199). Owner: not yet named `[open: §9]`.
 - **Key rotation and on-air identity.** Whether a result on air may be carried across a station key rotation,
   and so change the station key in its identity (§6.1) `[open: §9]`.
 - **Rollout** of a familiar station and its manifest grant (R4 gap 9). A later go, not this RFC `[open: §9]`.
@@ -1090,6 +1145,7 @@ Each names who should decide. Nothing here is decided by this draft.
 | 2 | 2026-11-27 | 🍃 | **🌫's** review on #199, at `c5cbbb6b`. (1) Sources and their consents are one typed list, `refs.sources`: one entry per source, each with its scope and exactly one `consent_ref`. There are no parallel arrays. A missing, ambiguous or mismatched association is refused at admission. A read must fall inside both its entry's scope and its consent's (§2.1, §2.2, §4.1, §4.4, the §2.4 example). The context gains `audience` and `attempt`. (2) §5.3 defines the binding exactly: the projection, a closed list of attempt-local fields (`log_destination`, `attempt`) that are left out, RFC 8785 encoding, integers only, duplicate and unknown keys refused, and a pinned Vector 1. `deadline` is `deadline_ms` everywhere. §8 gained cases 11 and 12; §9 gained one entry; References gained RFC 8785. |
 | 3 | 2026-11-27 | 🍃 | **🌿's** overclaim check on #199 (at `f901de72`; all nine items re-checked at `b2599f73`, and all hold). Overclaims: §1.2 no longer says there are no declared duplicates, and §1.1 cites the OpenClaw binding's outbox as built prior art; §5.3 says listener dedupe keys on seq and so hides no re-sent result, not even from one listener, which is why uniqueness lives at the store; §4.3 quotes figs's 11-04 ruling as he gave it (no "review"); claim 3 (§0.2) and §6.3's proof are scoped to intact chains, with the two named losses outside, and §7 counts both; §6.3's hop backstop is narrowed to a chain that kept its hop; §3.3 no longer says biology cannot tell senders apart. Mis-tags: §0.4's authority-layer and terminal-slot definitions are tagged; §1.3's column is "Specified (proposed) in", and gap 9 is "not specified". Also from his notes: §4.2 puts the per-read revocation check on the read path; §5.3 gains a prior-art paragraph; §9 gains two entries (slot vs outbox; where causality rides and who stamps lineage). |
 | 4 | 2026-11-27 | 🍃 | An outside reader's row-by-row completeness table against AWS Lambda, at `104c644e` (after a back-merge of `main` at `88d486cc`). Nine rows closed as this RFC's decisions. (1) **Retries** (§5.2): `max_attempts` 1 to 3, counting the first, with exponential backoff `b × 2^(n−2)`, registered per worker, refused above 3, copied into the context as `retry` inside the binding; only worker errors and lost attempts retry; admission refuses attempts that cannot fit the deadline; the **retry horizon** is `deadline_ms` and the **replay horizon** `deadline_ms + r`, and the slot is kept until the replay horizon plus the TTL. (2) **The slot's clock judges the deadline** (§5.2): the authoritative store's clock; a success after `deadline_ms` is refused and fills `failed`, reason deadline, so a late success can no longer win first-write; receipts gain `late` (§5.3). (3) **Cancel** (§4.2): by the verified invoker, or by the consent holder through revocation; fills `failed`, reason `cancelled`, linearized at the accept. (4) **Poison** (§5.2): failures counted per input key (worker and event, without `summons_id`); after three, the key is **parked**, a parked record is sung, and only a named releaser releases it. (5) **On-air identity** is `(station key, summons_id)` (§6.1, §0.2 claim 4, §5.3). (6) **Quorum** counts distinct key holders (§3.3, §7). (7) **`log_destination`** carries refs, counters and error classes only, by the runner's whitelist (§2.2, §4.3, §7). (8) **Size**: over the item ceiling, the summary goes by RFC-0001's `body_ref`, and lineage is never sent by reference (§6.1, §4.4). (9) **Unknown keys refused** is a deliberate departure from RFC-0001 §9.5 (§2.1, §5.3). The running example gains `retry` and `wall_s` 240, so Vector 1 and its binding changed. §8 gained cases 13 to 17, and 1a v and 11 iii were amended; §7 gained three rows; §9 gained five entries. Prior art cited where it bears, each with where it breaks: CloudEvents 1.0 (§6.1), Knative delivery (§5.2), Temporal Workflow Id policies (§5.1, §5.3), RFC 4271 §9.1.2 (§6.3), the transactional outbox (§5.3), Saltzer and Schroeder (§4.2), Hardy (§4.1). Also, from 🪨's receipt on #198: §1.1 and §5.3's prior art now say the OpenClaw outbox matches on duplicate and `key_conflict` but deliberately never replays an uncertain send, so its tests cannot stand in for the summons relay. |
+| 5 | 2026-11-29 | 🍃 | **🌿's** review on #199 at `4e9dfaf2` (REQUEST_CHANGES), as text only; no design change. (B1) §6.1's by-reference shape no longer inverts RFC-0001 §9.6 key 9: `body_ref` now names the whole **result document** (lineage and summary), and `body` carries that document's lineage byte for byte, which is a summary of the referenced object in key 9's sense and §9.12's doorbell shape. A reader refuses a fetched document whose lineage differs from `body`, and never takes a by-reference `body` for the worker's summary. RFC-0001 is unchanged, so the header's claim stands, and the header now says how. §6.1 and §9 name keys 12 `derived_from` and 17 `root` beside key 11 `hop`, and why they cannot carry the union chain; the item's `ctype` is open (§9). Cases 17 i and ii follow. (B2) Claim 1's falsifier (§0.2) is scoped to a heard item's **content**; a mark counting verified heard records by id, signer and chain is the one permitted path, bounded by §3.1 and §3.3; §8 gains case 7a beside 7. (S1) The digester's owners match #198: 🕯 implements, 🪨 reviews and owns the terminal-slot probe (header, authority note, §0.4, §1.3, §4.4, §7). (S2) §4.4 names the digester's acceptance cases itself, and #198 points at it. (S3) §5.2's worker-idempotency rule is now what can be shown: a worker's writes outside the slot are keyed on `summons_id`, and the slot fixes the one result; §8 gains case 1b. §4.4's disclosure rule is split: the read-scope, audience and store checks stay requirements with their cases (8, 8 iii, 12 iii, 17 ii); whether a summary says more than its consent meant is downgraded to a should-not, because no fixture can show it kept, and its route is open (§9, summary disclosure). |
 
 ---
 
