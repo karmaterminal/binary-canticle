@@ -49,7 +49,7 @@ against a reference worker on fixtures, never on real logs `[proposed: #199]`.
    item on one), its `epoch` and `seq`, from the verified frame, which name the record and nothing more. A result is
    counted by `(station key, summons_id)` (§6.1). Stamped lineage is not only on results: a real result's airing is held, with its stamped lineage, before
    the slot records its accepted frame (§8 case 2h ii). On a result stream, lineage, stamped or not, is read
-   only for a result, never for a held, dropped or not-result item (§6.1 rule R1). Lineage-shaped bytes count
+   only for a result, never for a held, dropped or not-result item (§6.1 rule I1). Lineage-shaped bytes count
    as content only in a record off a result stream. The path never reads the body's semantic content: no
    summary, no worker output, no other body byte. That path is a mark that counts verified heard records
    under a rule its owner configured (§3.2), through a metric only as §3.1 bounds it. Its invoker is the
@@ -131,18 +131,18 @@ This RFC adds:
   and counted by `(station key, summons_id)`. Any record other than a result, in any of those classes, is
   identified by its frame identity `(key_id, epoch, stream, seq)`. Stamped lineage is not only on results: a real result's airing is held, with its stamped lineage, before
   the slot records its accepted frame (§8 case 2h ii). On a result stream, lineage, stamped or not, is read
-  only for a result, never for a held, dropped or not-result item (§6.1 rule R1). Lineage-shaped bytes count
+  only for a result, never for a held, dropped or not-result item (§6.1 rule I1). Lineage-shaped bytes count
   as content only in a record off a result stream. In a held, dropped or
   not-result item on a result stream, lineage is never content and is never read: held until it is
-  classified, dropped for good, and a not-result inert under §6.1's rule R1.
+  classified, dropped for good, and a not-result inert under §6.1's rule I1.
 - **Unconfirmed:** a send whose outcome the sender does not know. It is not a failure.
 - **Attempt:** one run of the worker for one summons. A summons has at most `retry.max_attempts` of them
   (§5.2). A **send** is one delivery of a result to the slot. An attempt may make several sends.
 - **Retry horizon** and **replay horizon:** the last instants at which an attempt may still send, and at
   which a filled slot may still be replayed to the station (§5.2).
-- **Result**, **held**, **dropped** and **not-result:** the four classes of an aired item that carries a
-  `summons_id` on a result stream, decided in that order, with not-result only for an item that is none of
-  the other three (§6.1). This is the one place each is defined; every other section refers here.
+- **Result**, **held**, **dropped** and **not-result:** the four classes of every record on a result stream
+  its manifest grants, whether or not it carries a `summons_id`, decided in that order, with not-result only
+  for a record that is none of the other three. A record there with no `summons_id` is not-result (§6.1). This is the one place each is defined; every other section refers here.
   - **Held:** an aired item on a result stream its manifest grants, signed by the station key its slot
     recorded at admission, under a `summons_id` the slot holds filled, with its projection equal to the
     slot's template, its `expires_at − issued_at` within the TTL and its `expires_at` within the slot's
@@ -153,7 +153,7 @@ This RFC adds:
     store's bound is full), or that is still held at the slot's fixed horizon, or that would be held but is
     first heard at or after that horizon. Terminal: never classified, never a result, never content and
     never not-result; its lineage is never read, and marks report it only as `result_gap` (§6.1).
-  - **Not-result:** on a result stream, observed and inert under §6.1's rule R1: never a trigger, never
+  - **Not-result:** on a result stream, observed and inert under §6.1's rule I1: never a trigger, never
     counted as evidence or content, its lineage never read, and counted only as `result_stream_inert`.
 - **`held_overrun`**, **`held_dropped`** and **`result_gap`:** a slot whose bounded set of held candidates has
   overflowed is in `held_overrun`, a named unknown: never quiet, never a result, never content.
@@ -388,22 +388,35 @@ and one consent. It does not get their text.
   MUST refuse every other selector at admission (§8 case 2c) `[proposed: #199]`. Those four labels carry the
   identity fields (§0.4): `signer` is the verified key id, `station` the station that key belongs to (derived
   from the verified signer through the manifest, §3.3, so it inherits the manifest's limits), `stream` the
-  stream the record was heard on, and `summons_id` the stamped one, for a result. They MUST be stamped by the
+  stream the record was heard on, and `summons_id` the stamped one, for a result.
+  **Where rule I1 is enforced** (🌿, review on #199). On a result stream, a mark can see only results, and
+  two components make it so. The ingester (§9, metric inputs) stamps a `summons_id` label only on a result;
+  a held, dropped or not-result record gets none (below). And the authority layer, at admission, MUST refuse
+  a declared selector whose stream matchers can match a granted result stream unless it also carries a
+  `summons_id` matcher that cannot match an absent label, for example `summons_id=~".+"`. So a selector on a
+  result stream can only ever count results (§8 case 2c) `[proposed: #199]`. This RFC picks that over
+  classifying each named record through the store at rule 6, because it stops the count where the mark
+  reads, for every metric, not only for marks that name their records. A rule whose declared inputs include
+  `result_stream_inert` or `held_dropped`, which are diagnostic counts, MUST be refused at admission: they
+  are for people and alarms, never a mark's input. A mark reports `held`, `held_overrun` and `result_gap`,
+  but never counts them (§8 case 2c) `[proposed: #199]`. The
+  four labels MUST be stamped by the
   ingester that verifies the frame and reads the stamped lineage, never derived from content (§0.2 claim 1):
   no body byte outside the stamped lineage `[proposed: #199]`. The ingester MUST stamp `summons_id` only on a
   record that passes §6.1's result test: signed by a worker station on a result stream its manifest grants,
   with a `summons_id` the slot holds filled (`succeeded` or `failed`, with publication `pending` or
   `published`), signed by the station key the slot recorded at admission, and that passes the slot's airing gates (§6.1): an exact loop of the accepted frame, or a valid refresh of it.
-  Every record carrying a `summons_id` on a result stream is exactly one of four classes, decided in this
-  order: **result**; **held** (§0.4); **dropped** (§0.4); and, only for a record that is none of these,
-  **not-result**, which on a result stream is inert: never a trigger, never counted as evidence or content,
-  its lineage never read, counted only as `result_stream_inert` (§6.1 rule R1).
+  Every record on a result stream its manifest grants, whether or not it carries a `summons_id`, is exactly
+  one of four classes, decided in this order: **result**; **held** (§0.4); **dropped** (§0.4); and, only for
+  a record that is none of these, **not-result** (a record there with no `summons_id` is one), which on a result stream is inert: never a trigger, never counted as evidence or content,
+  its lineage never read, counted only as `result_stream_inert` (§6.1 rule I1).
   A held, dropped or not-result item, and any record off a result stream, gets no `summons_id` label (§8
   cases 2d, 2f and 2g)
   `[proposed: #199]`. Which ingester that is, is §9's (metric inputs)
   `[open: §9]`.
-- **On a result stream, only a result counts** (§6.1 rule R1, mirrored here). On a result stream its
-  manifest grants, a record that is not a result (a held, dropped or not-result item) MUST NOT be a trigger,
+- **On a result stream, only a result counts** (§6.1 rule I1, mirrored here). On a result stream its
+  manifest grants, a record that is not a result (a held, dropped or not-result item, a record with no
+  `summons_id` included) MUST NOT be a trigger,
   and MUST NOT be counted as evidence or as content by any mark, metric or election; its lineage MUST NOT be
   read. A not-result is counted only as `result_stream_inert`; held and dropped items are reported as §0.4
   says `[proposed: #199]`.
@@ -608,7 +621,7 @@ live on #198, not here.
 **The digester's acceptance cases** are these §8 cases, run with the digester as the worker under test: 1,
 1a i–vi, 1b, 4, 5, 6, 8 i–vi, 9 i–iv, 10 i–iv, 11 i–iv, 12 i–iv, 13 i–iii, 14 i–v, 15 i–iii and 17 i–iii.
 Cases 1a vii and viii test the slot and station boundary, and 🪨's probe holds them. Cases 2, 2a, 2b, 2c, 3, 7,
-7a, 16, 1c i–viii, 2d, 2e, 2f, 2g, 2h i–xiii and 17 iv have no worker behaviour to test: they are elections, invokers, parking, the
+7a, 16, 1c i–viii, 2d, 2e, 2f, 2g, 2h i–xvi and 17 iv have no worker behaviour to test: they are elections, invokers, parking, the
 result store's commit, the ingester and the reader. The admission cases on
 the digester's list run with the digester named, to show that the refusal comes before any read. This list is the source, and #198's acceptance
 list points at it (🌿, review on #199) `[proposed: #198]`.
@@ -1068,13 +1081,13 @@ on the frame would count one result more than once.
 - **The result test.** A record is a result only if it is signed by a worker station on a result stream its
   manifest grants, with a `summons_id` the slot holds filled (`succeeded` or `failed`, with publication
   `pending` or `published`), signed by the station key the slot recorded at admission, and that passes the slot's airing gates (§6.1): an exact loop of the accepted frame, or a valid refresh of it.
-  Every record carrying a `summons_id` on a result stream is exactly one of four classes, decided in this
-  order: **result**; **held** (§0.4); **dropped** (§0.4); and, only for a record that is none of these,
-  **not-result**, which on a result stream is inert: never a trigger, never counted as evidence or content,
-  its lineage never read, counted only as `result_stream_inert` (§6.1 rule R1).
+  Every record on a result stream its manifest grants, whether or not it carries a `summons_id`, is exactly
+  one of four classes, decided in this order: **result**; **held** (§0.4); **dropped** (§0.4); and, only for
+  a record that is none of these, **not-result** (a record there with no `summons_id` is one), which on a result stream is inert: never a trigger, never counted as evidence or content,
+  its lineage never read, counted only as `result_stream_inert` (§6.1 rule I1).
   A record that is not-result, being neither a result, held nor dropped, is not that result, whatever its
   body says: it gets no `summons_id` label, no election reads a chain from it, and on its result stream it is
-  inert under rule R1 below, never content `[proposed: #199]`.
+  inert under rule I1 below, never content `[proposed: #199]`.
 - **The slot records its station at admission** (🌿, re-reviews on #199). The authority layer creates the
   slot, empty, when it admits the summons, and MUST record in it the station key the result will be signed
   by. The summons does not carry that key, so the authority layer looks it up the other way round from
@@ -1119,18 +1132,21 @@ on the frame would count one result more than once.
   from that frame, never from fields the receipt states beside it. Before it records anything, the relay
   MUST check that the frame's header `key_id` is the key the slot recorded at admission, that its signature
   verifies under that key's public key (RFC-0001 §9.3), and that its projection equals the slot's template.
-  A receipt whose frame fails any of these is refused, and the slot stays `pending` `[proposed: #199]`. This
+  A receipt whose frame fails any of these is refused, and the slot stays `pending`. A slot whose receipt
+  was refused MUST be shown as stuck at once, never quiet, and marks that count its stream report
+  `result_gap` for it until a valid receipt is recorded or its horizon passes (🌿, review on #199)
+  `[proposed: #199]`. This
   RFC chooses carrying the frame over a separately signed receipt because RFC-0001 has no signed
   acknowledgement (its `receiptPlan` is removed: "There are no acknowledgement semantics", §14), and the
   frame is already signed once by the station's key, so it adds no new signature or key use. Today's
   control-socket `sing` result carries no `key_id` and no frame, and is not signed
   `[built: binary-canticle@8ee80d7:prototype/canticle-station/canticle/station.py:52]`; carrying the
   frame is new.
-- **Four classes, and the airing gates** (🕯, reviews on #199). Every aired item that carries a `summons_id`
-  on a result stream is exactly one of **result**, **held**, **dropped** or **not-result**, decided in that
-  order. It is a result only if it passes one of the two gates below, tried in order. It is held or dropped
+- **Four classes, and the airing gates** (🕯 and 🌿, reviews on #199). Every record on a result stream its
+  manifest grants, whether or not it carries a `summons_id`, is exactly one of **result**, **held**,
+  **dropped** or **not-result**, decided in that order; one with no `summons_id` is not-result. It is a result only if it passes one of the two gates below, tried in order. It is held or dropped
   only as §0.4 defines them. Not-result is the fallback, and only for an item that is neither a result, held
-  nor dropped: a dropped item MUST NOT reach it, and a not-result is inert under rule R1 below
+  nor dropped: a dropped item MUST NOT reach it, and a not-result is inert under rule I1 below
   `[proposed: #199]`:
   1. **Exact loop.** The slot has recorded the accepted frame, and the aired frame's SHA-256 equals it:
      the same bytes, signature included. Nothing is projected out (RFC-0001 §7.2; and §7.3 across a restart,
@@ -1141,8 +1157,9 @@ on the frame would count one result more than once.
      §5.2); its `issued_at` is no earlier than the accepted frame's; its `expires_at − issued_at` is within
      the TTL and its `expires_at` within the horizon (below); and its projection equals the template byte for
      byte. Only these fields may differ from the accepted frame, as RFC-0001 §7.9 allows a re-issue.
-- **Rule R1: on a result stream, only a result counts** (🌿, review on #199). On a result stream its
-  manifest grants, a record that is not a result (a held, dropped or not-result item) MUST NOT be a trigger,
+- **Rule I1 (inertness): on a result stream, only a result counts** (🌿, review on #199). On a result stream its
+  manifest grants, a record that is not a result (a held, dropped or not-result item, a record with no
+  `summons_id` included) MUST NOT be a trigger,
   and MUST NOT be counted as evidence or as content by any mark, metric or election; its lineage MUST NOT be
   read. A not-result there is observed and inert, counted only as `result_stream_inert`; a held item waits
   and a dropped one is a `result_gap` (§0.4). This holds for every not-result there: a plain sing by the
@@ -1165,7 +1182,7 @@ on the frame would count one result more than once.
     **both** gates against it: gate 1 (its SHA-256 equals the recorded frame's) or gate 2 (a valid refresh of
     the recorded frame, judged from the candidate's kept `epoch`, `seq`, `issued_at`, `expires_at` and
     `refresh` bit, its projection having matched the template when it was held). A candidate that passes
-    either is a result. One that fails both is not-result, which on its result stream is inert under rule R1,
+    either is a result. One that fails both is not-result, which on its result stream is inert under rule I1,
     never content (🕯, review on #199) `[proposed: #199]`.
   - **One horizon per slot, fixed at admission, never re-armed** (🕯, review on #199). Every held candidate
     of a slot shares the slot's replay horizon, `deadline_ms + r` (§5.2), which the slot records at
@@ -1179,9 +1196,17 @@ on the frame would count one result more than once.
     may have accepted any kept candidate: the relay can be down past the horizon after the station accepted
     (1a viii). Releasing them as not-result would leave the real result uncounted with no gap shown, which a
     counting mark reads as quiet. So at the horizon they are dropped, as an overflowed airing is, and the mark
-    reports a gap. A relay MAY still record the station's receipt after the horizon, while the station keeps
-    its record of the accept (until the horizon plus the TTL, §5.2): later airings then pass gate 1 or 2 and
-    are results, closing the gap, and the airings dropped before stay dropped `[proposed: #199]`.
+    reports a gap `[proposed: #199]`.
+  - **A late receipt has its own route** (🌿, review on #199). After the replay horizon no replay may be
+    sent, but the station keeps its record of the conditional accept until the horizon plus the TTL (§5.2).
+    Until then the relay MAY send a **receipt query**: it names the `summons_id` and binding and asks for the
+    station's record, and the station answers with the accepted frame, as signed, or with "no accept". A
+    query never causes an airing, so it is not a replay. The relay checks the answer as it checks any receipt
+    (the accepted frame bullet) and records it, the slot turns from stuck to `published`, and later airings
+    pass gate 1 or 2, are results, and close the `result_gap`. The airings dropped before stay dropped. This
+    RFC gives the late receipt a route rather than ending the slot stuck, because the result is on air and
+    the record exists, so only liveness would be lost; it uses the station's existing record, not a new
+    airing `[proposed: #199]`.
   - **A small bounded set, not a cap of one.** A slot MUST keep at most `N` held candidates, distinct by
     frame SHA-256, and for each only its SHA-256, `epoch`, `seq`, `issued_at`, `expires_at` and `refresh`
     bit (at most 64 bytes in a fixed encoding), so at most `B = N × 64` bytes per slot. Defaults: `N = 4`,
@@ -1221,7 +1246,11 @@ on the frame would count one result more than once.
     candidates, `held_overrun` and `held_dropped`. An ingester that hears an item that might be held MUST
     submit it to the store, which decides the class and writes any change under §5.3's commit rule (durable
     before it answers) and behind its startup fence. The ingester reads the class back and never decides
-    held, dropped or result on its own. The state is kept with the slot until the replay horizon plus the
+    held, dropped or result on its own. An airing whose submission the store has not answered (during its
+    startup fence, or while it is unreachable) MUST read as `held` to marks, a named wait, never quiet and
+    never content. If the store still has not answered when the ingester's declared submission bound
+    passes, the ingester reports `result_gap` for that `summons_id`, or for the stream if it carries none
+    (§8 case 2h xiv) (🌿, review on #199) `[proposed: #199]`. The state is kept with the slot until the replay horizon plus the
     TTL, so it survives a restart of the ingester or of the store. A held candidate that the store cannot read
     back after a restart becomes dropped, never content. Marks see `held`, `held_overrun`, `result_gap` and
     stuck slots by the same query to the store that the ingester makes (for a Loki or Grafana mark, through
@@ -1421,7 +1450,7 @@ In the running example, a result of `smn-fx-0001` carries `mark:fixture-quiet` i
 | Threat | What stops it | Residual, today |
 |---|---|---|
 | An ambient message becomes instructions | §3.2: a heard item is never an invoker; §2.1: references only; RFC-0002 §0.2 | a worker that reads a referenced record may still be steered by what it reads. That is the worker's input boundary (#198 for the digester), not the summons'. A metric whose real selector is not its declared one, such as a body filter hidden behind honestly declared inputs, lets content decide a summons: §6.3's second named loss, bounded only by §3.1's budget. A prince that summons for itself after reading heard material acts on its own judgement, outside claim 1 and bounded the same way. `[open: §9]` |
-| A real result read as content, or a copy read as a result | §6.1's rule R1 (on a result stream a not-result is inert, never content or evidence) and its four classes, decided in order: result by an exact loop or a valid refresh of the accepted frame; held until the slot records that frame; dropped, never classified, on overflow or at the fixed horizon; not-result, inert, only for an item that is none of these | a dropped real airing is never counted: the mark reports `result_gap`. A plain sing by the worker's own station on its result stream is inert. `[proposed: #199]` |
+| A real result read as content, or a copy read as a result | §6.1's rule I1 (on a result stream a not-result is inert, never content or evidence) and its four classes, decided in order: result by an exact loop or a valid refresh of the accepted frame; held until the slot records that frame; dropped, never classified, on overflow or at the fixed horizon; not-result, inert, only for an item that is none of these | a dropped real airing is never counted: the mark reports `result_gap`. A plain sing by the worker's own station on its result stream is inert. `[proposed: #199]` |
 | Held items or a stuck slot hold up marks | §6.1: one fixed horizon per slot, a bounded set per slot, a per-station share of the store's bound; a mark says what it waits on and reports `result_gap`, never quiet | a worker's station can delay every mark that counts its result stream until the slot's horizon. `[proposed: #199]` |
 | A summons storm (cost, wakes) | §3.1 debounce, cooldown and per-kind budget; §6.2 no wake by default; the control socket never takes `alarm` (§1.1) | budget defaults are open (§9). `[proposed: #199]` |
 | Consent leaks through a summary | §4.1 audience bound; §4.4 bounded summary; lineage names what was read | whether a summary reveals more than its consent allowed cannot be checked mechanically. It needs a reviewer, or a stricter aspect. `[open: §9]` |
@@ -1467,24 +1496,27 @@ end-to-end form of the same test, and these cases are its contract-level part.
 | 2 | A sung result reaches the election that summoned it, directly and through a second election | refused by the exclusion rule at first return. Ablation arm, exclusion off: the two-election cycle stops at `H_max` | `[proposed: #199]` |
 | 2a | Metric-backed two-election path: `E1`'s result `R1` is counted by a metric behind `E2`, and `E2`'s result returns to `E1` (🪨, review on #199) | `E2`'s summons carries `chain(R1)`; `E1` refuses `E2`'s result at first return | `[proposed: #199]` |
 | 2b | A mark rule whose metric cannot name its records declares a result stream among its inputs (🪨, review on #199) | the rule is refused at admission; no summons issues from it | `[proposed: #199]` |
-| 2c | A mark rule declares a Loki selector that is not identity label matchers alone (🌿, re-reviews on #199). Four refused arms: a positive line filter, `\|= "quiet"`; a negative one, `!~ "quiet"`; a `pattern` stage, `\| pattern "<_> quiet <_>"`; a label matcher on a label outside §3.1's four | each refused arm: the rule is refused at admission, and no summons issues from it. Control arm: the same rule with only `stream` and `signer` label matchers is admitted | `[proposed: #199]` |
+| 2c | A mark rule declares a Loki selector that is not identity label matchers alone (🌿, re-reviews on #199). Four refused arms: a positive line filter, `\|= "quiet"`; a negative one, `!~ "quiet"`; a `pattern` stage, `\| pattern "<_> quiet <_>"`; a label matcher on a label outside §3.1's four; a selector on a granted result stream with no `summons_id` matcher; a rule whose declared inputs include `result_stream_inert` or `held_dropped` | each refused arm: the rule is refused at admission, and no summons issues from it. Control arms: the same rule with only `stream` and `signer` matchers on a stream that is not a result stream is admitted, and on a result stream it is admitted only with `summons_id=~".+"` as well, and then counts only results | `[proposed: #199]` |
 | 2d | A mark rule selects on the `summons_id` label, and four records are heard: (i) a station that is not a worker station sings a record whose `body` carries a lineage-shaped `summons_id`; (ii) a worker station, on a granted result stream, sings one with a `summons_id` its slot does not hold; (iii) control: a real result aired under option B while its slot is filled but still `pending`, before the slot records its accepted frame; (iv) a worker station, on its granted result stream, signs a record carrying a `summons_id` whose slot recorded another worker's station at admission (🌿, re-reviews on #199) | (i), (ii) and (iv): the ingester stamps no `summons_id` label, the selector does not count them, and no summons issues from them; (iii): the record is held while the slot is `pending`, with no label and not counted as content, and once the slot records its accepted frame it is labelled and counted as a result | `[proposed: #199]` |
 | 2e | Case 2's first return: (i) with the result aired under option B while its slot is filled but still `pending` (the 1a viii window); (ii) with the summons failed, so that its failure record returns, while that slot is `failed` and `pending` or `published` (🌿, re-reviews on #199) | in arm (i) the record is held until the slot records its accepted frame, and no election reads it meanwhile; then, and in arm (ii), it passes §6.1's result test, and the summoning election reads its chain and refuses it at first return | `[proposed: #199]` |
 | 2f | A worker station, on its granted result stream, plain-sings a record under a `summons_id` its slot holds filled, with a different body: (i) inline, another lineage carrying another chain; (ii) by reference, the published `body_ref` with another lineage as `body`; (iii) control: a re-airing of the accepted record's exact bytes (🕯, review on #199) | (i) and (ii): the record fails §6.1's result test against the slot's template; it gets no `summons_id` label, no election reads its chain, and no summons issues from it; (iii): it is the same record, counted once by `(station key, summons_id)` | `[proposed: #199]` |
 | 2g | After the slot has recorded the accepted frame, the worker station sings a record with the accepted record's exact `body` under its filled `summons_id`, with one change. Envelope arms: another granted result stream; another class; another scope; another `body_ref` URL with the same digest and size; another `body_ref` size; an `expires_at` past the slot's horizon. Re-air arms: (a) an unkeyed template, with `seq`, `issued_at` and `expires_at` changed inside the horizon; (b) a keyed template, with those changed but the `refresh` bit clear; (c) a new `epoch` outside a valid refresh (unkeyed, or with the `refresh` bit clear); (d) a keyed refresh whose `seq` is not greater in the same epoch. Control arms: an exact loop of the accepted frame (gate 1), and a valid refresh of a keyed template, including one after a station restart that bumped the epoch (gate 2) (🕯, reviews on #199) | each envelope and re-air arm fails every airing gate of §6.1: no `summons_id` label, no chain read, no summons issued from it, and it is not counted as the result; the control arms pass, and each is counted once with the accepted record under `(station key, summons_id)`. | `[proposed: #199]` |
 | 2h i | Option B: while the slot is filled and `pending`, before the station has accepted anything, the worker station plain-sings an item matching the template, with the `refresh` bit clear; a mark and an election would count it (🕯, review on #199) | the item is held: no `summons_id` label, no chain read, not counted as content, and no summons admitted from it; the mark's counted-through position waits on it and shows that it is waiting; when the slot records the accepted frame, whose SHA-256 differs, the item becomes not-result, which is inert (`result_stream_inert`), never content; it was never labelled | `[proposed: #199]` |
 | 2h ii | Option B: the real result airs after the station's accept and before the relay records it (the 1a viii window) | it is held, with no label and not counted as content, whatever a two-class reading of §0.4 would say; when the slot records the accepted frame, the item's SHA-256 equals it, so it becomes a result, is labelled and counted once, and the mark counts it then | `[proposed: #199]` |
-| 2h iii | Option B: an item is held, and the slot never records an accepted frame. Arm: the held item is the station's real accepted airing, and the relay stays down past `deadline_ms + r` (🌿, review on #199) | at the slot's fixed horizon the item becomes dropped, never content, and its lineage is never read; the mark advances and reports `result_gap` for that `summons_id`, never quiet; no summons was admitted from it, and the summoning election never admits it. In the arm, if the relay records the receipt after the horizon, the next exact loop is a result and closes the gap, and the dropped airing stays dropped. Ablation arm, the held item released as not-result and counted as content: a mark counts it by holder, the election admits its own result, and the case fails | `[proposed: #199]` |
+| 2h iii | Option B: an item is held, and the slot never records an accepted frame. Arm: the held item is the station's real accepted airing, and the relay stays down past `deadline_ms + r` (🌿, review on #199) | at the slot's fixed horizon the item becomes dropped, never content, and its lineage is never read; the mark advances and reports `result_gap` for that `summons_id`, never quiet; no summons was admitted from it, and the summoning election never admits it. In the arm, if the relay records the receipt after the horizon, the next exact loop is a result and closes the gap, and the dropped airing stays dropped. In the arm, a later receipt comes by the receipt query, not a replay. Ablation arm 1, rule I1 on, the held item released as not-result: it is inert, the mark advances with no `result_gap` and reads as quiet for a summons whose result is on air, and the case fails. Ablation arm 2, rule I1 off, the released item counted as content: a mark counts it by holder, the election admits its own result, and the case fails | `[proposed: #199]` |
 | 2h iv | Option B, no re-arm: candidates for one slot are first heard at intervals, the second to the fourth after the first (🕯, review on #199) | every candidate shares the horizon the slot recorded at admission, and none moves it; an item that would be held but is first heard at or after that horizon is dropped at once, never held and never content; an exact loop of a recorded frame heard after the horizon is still a result | `[proposed: #199]` |
 | 2h v | Option B, overrun: `N + 1` distinct candidates are held for one slot before its accepted frame is recorded; one of the four kept is the real frame | the fifth is not kept and the slot enters `held_overrun`; a mark counting the stream waits and says `held_overrun`, never quiet; when the slot records the accepted frame, the kept match becomes a result and every other kept candidate not-result. `held_dropped` is 1, and the mark reports `result_gap` for that `summons_id` until the result is counted. Arm: the real frame was the dropped fifth; every kept candidate becomes not-result (inert), the dropped airing stays dropped, never content, and the frame's next exact loop is a result by gate 1 as a new airing, which closes the gap | `[proposed: #199]` |
-| 2h vi | Option B, horizon release with overrun: as 2h v, and the slot never records an accepted frame | the mark shows `held_overrun` until the slot's fixed horizon; at the horizon every kept candidate becomes dropped, as the overflowed airing already is, and the mark moves on, reporting `result_gap`; nothing became content, and no summons was admitted from any airing | `[proposed: #199]` |
+| 2h vi | Option B, the horizon with overrun: as 2h v, and the slot never records an accepted frame | the mark shows `held_overrun` until the slot's fixed horizon; at the horizon every kept candidate becomes dropped, as the overflowed airing already is, and the mark moves on, reporting `result_gap`; nothing became content, and no summons was admitted from any airing | `[proposed: #199]` |
 | 2h vii | A station key rotation between admission and the first airing: the worker's station signs with its new key (🌿, re-review on #199) | the item is not-result and never held, since the slot's recorded key wins, and so inert (`result_stream_inert`), never content; the relay refuses to record the station's receipt under the new key, so the slot stays `pending` until its fixed horizon and is shown as stuck, and the mark reports `result_gap`. Wrong-key receipt arms: a receipt whose carried frame names another `key_id`, one whose frame's signature does not verify under the recorded key, and one whose stated `epoch` and `seq` disagree with its frame; the first two are refused and the slot stays `pending`, and in the third the relay records the frame's own fields. Ablation arm, the item treated as content: a mark counts it by holder, the election admits its own result, and the case fails | `[proposed: #199]` |
 | 2h viii | Option B, keyed template: the station accepts the first airing, and before the relay records the accepted frame it re-issues a valid refresh, which is heard and held (🕯, review on #199) | when the slot records the accepted frame, the first airing is a result by gate 1 and the refresh by gate 2, judged from its kept fields; neither becomes not-result; each is counted once with the record under `(station key, summons_id)` | `[proposed: #199]` |
-| 2h ix | Option B, overrun with the real frame dropped and no later loop: four bogus candidates fill the set, the real first airing is the fifth, and the station airs it only once before the test ends (🕯, review on #199) | the real airing is never kept; `held_dropped` is 1; when the slot records the accepted frame, the four kept become not-result (inert); the dropped airing's class is dropped, decided before the not-result fallback, and it stays dropped after the slot resolves; it is never a result and never content, no chain is read from it, and no election admits it; the mark reports `result_gap` for that `summons_id`, never quiet and never a count of airings, and the result is never counted from that airing. Ablation arms: the not-result fallback applied to the dropped airing with rule R1 off, or §0.4's lineage rule read as "any record other than a result is content": its lineage is read as content, and the case fails | `[proposed: #199]` |
+| 2h ix | Option B, overrun with the real frame dropped and no later loop: four bogus candidates fill the set, the real first airing is the fifth, and the station airs it only once before the test ends (🕯, review on #199) | the real airing is never kept; `held_dropped` is 1; when the slot records the accepted frame, the four kept become not-result (inert); the dropped airing's class is dropped, decided before the not-result fallback, and it stays dropped after the slot resolves; it is never a result and never content, no chain is read from it, and no election admits it; the mark reports `result_gap` for that `summons_id`, never quiet and never a count of airings, and the result is never counted from that airing. Ablation arms: the not-result fallback applied to the dropped airing with rule I1 off, or §0.4's lineage rule read as "any record other than a result is content": its lineage is read as content, and the case fails | `[proposed: #199]` |
 | 2h x | One worker station fills its share of the store-wide bound (256 candidates) across its own slots; another station's slot then has a candidate held (🌿, review on #199) | the first station's further candidates are dropped and its slots enter `held_overrun`; the other station's candidate is kept and its slot resolves normally | `[proposed: #199]` |
 | 2h xi | The ingester restarts while a slot holds candidates; then the store restarts (🌿, review on #199) | after each restart the held state is read back from the store; marks still wait on `held` and never read quiet; a candidate the store cannot read back becomes dropped, and the mark reports `result_gap`, never content | `[proposed: #199]` |
 | 2h xii | A worker station, on its granted result stream, plain-sings a record that fails the result test (a not-result), after its slot has published, under the slot's `summons_id` and under no `summons_id` (🌿, review on #199) | each is not-result and inert: counted only as `result_stream_inert`, never a trigger, never counted as evidence or content by any mark, metric or election, and no chain is read from it | `[proposed: #199]` |
 | 2h xiii | A mark counting a result stream meets a held item and, later, a dropped one, and names each to count through it (🕯, review on #199) | it names each by its frame identity `(key_id, epoch, stream, seq)` alone, reading only those identity fields; it reads no lineage from either, stamped or not; it waits on the held item and reports `result_gap` for the dropped one | `[proposed: #199]` |
+| 2h xiv | The store is in its startup fence, or unreachable, when the real first airing is heard and submitted (🌿, review on #199) | while unanswered, the airing reads as `held` to marks, a named wait, never quiet and never content; if the store answers, the airing is classified as usual; if it has not answered when the ingester's submission bound passes, the mark reports `result_gap` for that `summons_id` | `[proposed: #199]` |
+| 2h xv | Option B: the relay is down past the slot's fixed horizon after the station accepted, then recovers before the horizon plus the TTL (🌿, review on #199) | it sends no replay; its receipt query gets the station's accepted frame, which passes the receipt checks; the slot turns from stuck to `published`; the next exact loop is a result and closes `result_gap`; the airings dropped before stay dropped. Arm: a receipt query answered "no accept"; the slot stays stuck, and the gap stays | `[proposed: #199]` |
+| 2h xvi | Option B: a receipt is refused (a carried frame under another key) (🌿, review on #199) | the slot is shown as stuck at once, never quiet; marks counting its stream report `result_gap` for it; the airings under the other key are inert | `[proposed: #199]` |
 | 3 | An unauthorized invoker (unverified, over budget, or a heard item) | refused before any read; the read counter stays at zero | `[proposed: #199]` |
 | 4 | A revocation lands while the worker is queued; another lands mid-run | the queued worker makes no read; the running worker's next read is refused, and the run ends in a failure record | `[proposed: #199]` |
 | 5 | A run fails (worker error, deadline, budget) | a sung failure record through the slot, naming the reason | `[proposed: #199]` |
@@ -1613,7 +1645,7 @@ Each names who should decide. Nothing here is decided by this draft.
   and so change the station key in its identity (§6.1) `[open: §9]`. Decided here for the gap between
   admission and airing (🌿, reviews on #199): an item signed by any key other than the one the slot
   recorded at admission is not-result, even after a rotation, and is never held, so on its result stream it
-  is inert (§6.1 rule R1), never content. And the relay MUST NOT record a station receipt whose carried
+  is inert (§6.1 rule I1), never content. And the relay MUST NOT record a station receipt whose carried
   frame is signed by any key other than the slot's recorded one (§6.1, "The receipt carries the signed
   frame"), so the slot really does stay `pending` until its fixed horizon and is shown as stuck (§5.2). The manifest is unsigned (`canticle/manifest.py`) and a rotation is where a
   substituted key would come in, so a rotation in that gap costs liveness, never safety
@@ -1645,6 +1677,7 @@ Each names who should decide. Nothing here is decided by this draft.
 | 16 | 2026-11-29 | 🍃 | **🕯's** review on #199 at `4821d276` (REQUEST_CHANGES on the classifier; both rev 14 edges closed), as text only. The exhaustive classifier now has four classes, named in identical words in §6.1's result test and §3.1's ingester rule and decided in order: result, held, dropped, and not-result only for an item that is none of these. A dropped airing no longer falls through to the not-result fallback, where its lineage would have been content. Dropped is terminal, even after the slot resolves, and only the `held_dropped` count is reported. §6.1's class bullet, the overflow and resolution bullets and the mark's vocabulary say four classes; §0.4 defines them; §7 gains a row for a real result read as content or a copy read as a result. Case 2h ix pins the no-fallback path with an ablation arm (the fallback applied to the dropped airing reads its lineage as content, and the case fails). |
 | 17 | 2026-11-29 | 🍃 | **🌿's** full pass on #199, posted as a comment at rev 15 and checked against rev 16, which confirms 🕯's four classes, as text only. (B3, B4, and the worker plain-sing note) 🌿's structural cure is adopted as §6.1 rule R1, mirrored in §3.1: on a granted result stream, a record that is not a result is never a trigger and never counted as evidence or content by any mark, metric or election, and its lineage is never read; it is counted only as `result_stream_inert`. So a real result can never become content. The "lineage-shaped bytes are content" path survives only off result streams. Kept candidates still unresolved at the slot's fixed horizon, and items that would be held but are first heard after it, are now dropped, never released as not-result; a relay may still record after the horizon, and later airings are then results. Under a rotated key the item is inert, and the relay refuses a receipt signed by any key but the slot's recorded one, so the slot really stays `pending` and is shown as stuck. Cases 2h iii and 2h vii expect dropped and inert, each with an ablation arm, and new case 2h xii covers a worker's plain sing. (S22) Held, dropped and not-result are defined once, in §0.4, and referenced everywhere else. (S23) The result store holds the held state inside the slot, written under §5.3's commit rule and startup fence and kept until the horizon plus the TTL. The ingester submits and reads back, and never decides on its own; a candidate that can't be read back after a restart becomes dropped. Marks see the state by the same query. New case 2h xi. (S24) Marks report a dropped airing as `result_gap`, at most one result for that `summons_id` from at most one holder, never a number of results; `held_dropped` is a diagnostic. (S25) Each worker station gets at most 256 of the store's 1 024 candidates, and at its share only its own airings are dropped; `N` is recommended to be at least 2 + ⌈`r` ÷ (⅔ × TTL)⌉ for a keyed result. New case 2h x. (S19) A one-file store probes a directory flush when it opens and refuses to start if it fails, and a slot whose horizon passes while the store is fenced or recovering is shown as stuck. New case 1c viii. §7 gains a row for the hold's availability effect. Also **🕯's** review at rev 16 (`4acd85ef`): §0.4 no longer says lineage-shaped bytes in any other record are content. They count as content only off a result stream, and are never content in a held, dropped or not-result item. Every "not a result" phrase now names its class (claim 1, §0.4 twice, §3.1 three times, §6.1 twice), and cases 2h ii and ix pin the precedence against a two-class reading of §0.4. |
 | 18 | 2026-11-29 | 🍃 | **🕯's** review on #199 at `974d6527` (REQUEST_CHANGES on two edges; R1, B3, B4, S19 and S22 to S25 closed), as text only. (1) Claim 1's read list now matches §0.4 in the same words: the signer and stream from the frame; for a result, the stamped `summons_id`, `chain` and `hop`; and for any record other than a result (off a result stream, or a held, dropped or not-result item on one), its `epoch` and `seq`, which name it and nothing more. Claim 1 and §0.4 also share one lineage sentence. Stamped lineage is not only on results, since a real airing is held with it (2h ii); on a result stream lineage is read only for a result; and lineage-shaped bytes count as content only off a result stream. "Only a result has stamped lineage" is gone. New case 2h xiii names held and dropped items by frame identity alone. (2) Under option B the station's accept receipt now carries the accepted frame itself, as signed. The relay derives every recorded field from it, and checks before recording that its `key_id` is the slot's recorded key, that its signature verifies under that key (RFC-0001 §9.3) and that its projection matches the template; any failure refuses the receipt. This is chosen over a separately signed receipt because RFC-0001 has no signed acknowledgement (§14) and the frame is already signed once. Today's socket `sing` result carries neither key nor frame (a new `built` pointer, `station.py:52`). Case 2h vii gains wrong-key, bad-signature and mismatched-field receipt arms. |
+| 19 | 2026-11-29 | 🍃 | **🌿's** rev 17 pass on #199 (posted as a comment, checked against rev 18), which confirms 🕯's two points, as text only. "Rule R1" is renamed **rule I1** (inertness), outside this appendix, so as not to collide with `E1`'s result `R1` in §6.3. (B4 visibility) A slot whose receipt is refused is shown as stuck at once, never quiet, and marks report `result_gap`; new case 2h xvi. (S26) The four classes cover every record on a granted result stream, with or without a `summons_id`; one with none is not-result and inert (§0.4, §3.1, §6.1). (S27) Rule I1 is enforced where marks read. The ingester labels only results with `summons_id`, and the authority layer refuses a selector that can match a result stream without a `summons_id` matcher such as `summons_id=~".+"`; this was chosen over classifying through the store at rule 6, because it covers every metric. A rule taking `result_stream_inert`, `held_dropped` or another diagnostic as input is refused. Case 2c gains three arms. (S28) A late receipt has a route: after the horizon the relay may send a receipt query, which is not a replay and causes no airing, until the horizon plus the TTL. The station answers with the signed accepted frame or "no accept", and the slot turns from stuck to `published`; new case 2h xv. (S29) An airing whose submission the store has not answered reads as `held`; if the ingester's submission bound passes, `result_gap` is reported; new case 2h xiv. (S30) 2h iii's ablation is split: with rule I1 on, a release leaves no `result_gap` and reads quiet; with it off, the release is counted as content. 2h vi is retitled. |
 
 ---
 
