@@ -54,6 +54,10 @@ DISPOSITIONS = ("surface", "ringbuffer_only", "drop", "quarantine_set", "no_op")
 RETRACT_REASONS = ("plucked", "superseded", "expired", "revoked", "quarantined", "held_expired",
                    "held_plucked", "held_superseded")
 BEACONS = ("verified", "duplicate", "epoch_regression")
+# Every reason `health` may give for `degraded` (§14.18.3, #171). The metadata socket's allowlist is this tuple
+# (metadata.py imports it), so a reason added here passes there; a reason appended below without being added here
+# is caught by test_metadata_boundary.HealthReasonsTest.
+HEALTH_REASONS = ("no_datagrams", "records_lost", "clock_skew", "socket_drops", "datagrams_refused")
 
 # wire.Reject reasons (steps 1-2 of §14.1) -> the §10.9 result they are counted under.
 _UNVERIFIED_BY_REJECT = {"unknown-key": "unknown_key", "bad-signature": "bad_signature", "revoked-key": "revoked",

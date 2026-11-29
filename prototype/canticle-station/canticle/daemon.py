@@ -27,6 +27,12 @@ socket:
   deferred, for at most 2 s (#86). At the bound it is taken with what fits if there is room for at least
   one entry (514 free; 513 when nothing is live), and the connection is closed as stalled otherwise.
   Snapshot records are never dropped: one unwritten for 2 s closes the connection;
+- metadata-only connections (#201): with ``metadata_socket_path`` set, a second socket beside the first, made and
+  checked the same way, with the same uid check and queue rules, and a connection cap of its own (16). Every record
+  is projected by ``metadata.Projector`` (a whitelist by type and field, values checked against their closed sets,
+  station names against the manifest's) before its line is queued for a connection on that socket, so no payload,
+  key id, idem or health detail is ever written to one. A record the projection refuses closes every metadata
+  connection and is written to none of them (``closed_projection_error``); full connections are not affected;
 - a clean stop emits ``bye``; a failure to start emits ``fatal`` (on stderr: no
   connection exists yet) and exits non-zero;
 - fair admission (#171): datagrams wait in ``intake.py``'s queues, filled by a thread that only reads the
@@ -61,11 +67,13 @@ from . import runner
 from .intake import RCVBUF, Intake
 from .listener import Listener
 from .manifest import Manifest
+from .metadata import ProjectionError, Projector
 from .records import (DROPPABLE, HEALTH_INTERVAL_MS, MAX_DEPTH, MAX_LINE, RECORD_V, Emitter, Receptor,
                       StateNotDurable, _depth, encode_line)
 
 QUEUE_MAX = 1024          # records per connection (§14.18.2 [PROPOSED DEFAULT])
 MAX_PEERS = 16            # connections (§14.18.2 [PROPOSED DEFAULT])
+MAX_METADATA_PEERS = 16   # metadata-socket connections, a cap of their own (🌿's S3 on #201)
 WRITE_BOUND_S = 2.0       # a non-droppable record unwritten this long closes its connection
 WATCH_S = 0.05            # how often the write bound is checked
 TICK_MS = 250
@@ -97,9 +105,11 @@ class DaemonConfig:
     bind: str
     socket_path: str
     state_dir: str
+    metadata_socket_path: Optional[str] = None               # None: no metadata-only socket (#201)
     multicast: bool = False
     allowed_uids: frozenset = field(default_factory=lambda: frozenset({os.getuid()}))
     max_peers: int = MAX_PEERS
+    max_metadata_peers: int = MAX_METADATA_PEERS
     queue_max: int = QUEUE_MAX
     write_bound_s: float = WRITE_BOUND_S
     snapshot_entries_max: int = SNAPSHOT_ENTRIES_MAX
@@ -121,8 +131,9 @@ class StartError(Exception):
 class Peer:
     """One connection: a bounded queue of encoded lines and one writer task."""
 
-    def __init__(self, daemon: "Daemon", writer: asyncio.StreamWriter, bootstrap: list):
+    def __init__(self, daemon: "Daemon", writer: asyncio.StreamWriter, bootstrap: list, metadata: bool = False):
         self.daemon, self.writer = daemon, writer
+        self.metadata = metadata         # a metadata-only connection: only projected lines are queued for it
         self.queue: deque = deque()      # (droppable, line, is_snapshot)
         self.unwritten: deque = deque()  # monotonic enqueue times of non-droppable lines not yet written
         self.wake = asyncio.Event()
@@ -221,10 +232,14 @@ class Daemon:
         self.peers: set = set()
         self.hello: Optional[bytes] = None
         self.landing: Optional[bytes] = None
+        self.meta_hello: Optional[bytes] = None     # the projected hello and landing_state, for metadata connections
+        self.meta_landing: Optional[bytes] = None
+        self.projector = Projector()
         self.ready = False
-        self.counts = {"accepted": 0, "refused_uid": 0, "refused_full": 0, "refused_not_ready": 0,
+        self.counts = {"accepted": 0, "accepted_metadata": 0, "refused_uid": 0, "refused_full": 0,
+                       "refused_metadata_full": 0, "refused_not_ready": 0,
                        "closed_stalled": 0, "closed_queue_full": 0, "closed_eof": 0, "closed_write_error": 0,
-                       "closed_snapshot_error": 0, "dropped": 0, "receive_errors": 0}
+                       "closed_snapshot_error": 0, "closed_projection_error": 0, "dropped": 0, "receive_errors": 0}
         self.snapshots = dict.fromkeys(SNAPSHOT_COUNTERS, 0)   # reported in `health` as `snapshots`
         self.emitter = Emitter(self.publish)
         self.receptor: Optional[Receptor] = None
@@ -240,6 +255,7 @@ class Daemon:
         self._turn_lock = threading.Lock()
         self._turn_pending = False
         self.server: Optional[asyncio.base_events.Server] = None
+        self.meta_server: Optional[asyncio.base_events.Server] = None
         self._lease = None
         self._stop: Optional[asyncio.Event] = None
         self.failed: Optional[tuple] = None   # (reason, detail) once the run must end with `fatal`
@@ -247,21 +263,41 @@ class Daemon:
     # ------------------------------------------------------------ fan-out (never blocks)
 
     def publish(self, type_: str, line: bytes) -> None:
+        meta = self._project(type_, line)
         if type_ == "hello":
-            self.hello = line
+            self.hello, self.meta_hello = line, meta
         elif type_ == "landing_state":
-            self.landing = line
+            self.landing, self.meta_landing = line, meta
             self.ready = True
         if type_ in LOG_TYPES:
             self.cfg.log(line.decode().rstrip("\n"))
         for peer in list(self.peers):
+            out = meta if peer.metadata else line
+            if out is None:                  # not reached: _project closed every metadata peer when it has no line
+                self.close_peer(peer, "projection_error")
+                continue
             before = peer.dropped
-            if not peer.offer(type_, line):
+            if not peer.offer(type_, out):
                 self.close_peer(peer, "queue_full")
             elif peer.dropped != before:
                 self.counts["dropped"] += 1
                 if self.receptor is not None:
                     self.receptor.records_dropped += 1
+
+    def _project(self, type_: str, line: bytes) -> Optional[bytes]:
+        """The metadata line for one record, when a metadata socket is served and anyone needs it (a metadata peer,
+        or the bootstrap a later one will take). On a projection failure every metadata peer is closed, before the
+        fan-out, and None is returned: nothing of the record is written to them, and nothing of it is logged."""
+        if self.cfg.metadata_socket_path is None:
+            return None
+        if type_ not in ("hello", "landing_state") and not any(p.metadata for p in self.peers):
+            return None
+        try:
+            return encode_line(self.projector.record(json.loads(line)))
+        except (ProjectionError, ValueError, RecursionError):
+            for peer in [p for p in self.peers if p.metadata]:
+                self.close_peer(peer, "projection_error")
+            return None
 
     # ------------------------------------------------------------ join snapshot (BC-1b, D36)
 
@@ -325,10 +361,13 @@ class Daemon:
         entries = self.receptor.snapshot_entries(runner.now_ms())
         cap = min(cfg.snapshot_entries_max, peer.free() - cfg.snapshot_reserve - 1)
         lines, size = [], 0
+        # A metadata peer's lines are projected before they are encoded (#201). A ProjectionError ends the cut in
+        # _cut, which closes this connection with nothing of the snapshot queued.
+        shape = self.projector.record if peer.metadata else (lambda r: r)
         for entry in entries[:max(cap, 0)]:
             try:
-                line = encode_line({"v": RECORD_V, "type": "snapshot", "rec_seq": w, "run": em.run,
-                                    "snap_seq": len(lines) + 1, "entry": entry})
+                line = encode_line(shape({"v": RECORD_V, "type": "snapshot", "rec_seq": w, "run": em.run,
+                                          "snap_seq": len(lines) + 1, "entry": entry}))
             except ValueError:              # beyond the framing limits: stop here, the rest is omitted
                 break
             if size + len(line) > cfg.snapshot_bytes_max:
@@ -336,8 +375,8 @@ class Daemon:
             lines.append(line)
             size += len(line)
         omitted = len(entries) - len(lines)
-        end = encode_line({"v": RECORD_V, "type": "snapshot_end", "rec_seq": w, "run": em.run, "watermark": w,
-                           "count": len(lines), "truncated": omitted > 0, "omitted": omitted})
+        end = encode_line(shape({"v": RECORD_V, "type": "snapshot_end", "rec_seq": w, "run": em.run, "watermark": w,
+                                 "count": len(lines), "truncated": omitted > 0, "omitted": omitted}))
         peer.snap_state = "served"
         for line in lines + [end]:
             if not peer.offer("snapshot", line):    # cannot happen within the cap; never dropped: close
@@ -365,7 +404,11 @@ class Daemon:
 
     # ------------------------------------------------------------ accept (§11.1)
 
-    async def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    async def _accept_metadata(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await self._accept(reader, writer, metadata=True)
+
+    async def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
+                      metadata: bool = False) -> None:
         try:
             uid = runner._peer_uid(writer)
         except OSError:
@@ -374,20 +417,23 @@ class Daemon:
             self.counts["refused_uid"] += 1
             writer.transport.abort()
             return
-        if not self.ready or self.hello is None or self.landing is None:
+        hello, landing = (self.meta_hello, self.meta_landing) if metadata else (self.hello, self.landing)
+        if not self.ready or hello is None or landing is None:
             self.counts["refused_not_ready"] += 1
             writer.transport.abort()
             return
-        if len(self.peers) >= self.cfg.max_peers:
-            self.counts["refused_full"] += 1
+        # Each socket has its own cap, so metadata readers can never lock a binding out of the full socket (#201).
+        cap = self.cfg.max_metadata_peers if metadata else self.cfg.max_peers
+        if sum(1 for p in self.peers if p.metadata == metadata) >= cap:
+            self.counts["refused_metadata_full" if metadata else "refused_full"] += 1
             writer.transport.abort()
             return
         # One step, no await: the bootstrap is the latest hello and landing_state, and the peer joins the
         # fan-out before any other record can be emitted (§11.1, §14.18.3 "Joining a run").
         writer.transport.set_write_buffer_limits(high=0)
-        peer = Peer(self, writer, [("hello", self.hello), ("landing_state", self.landing)])
+        peer = Peer(self, writer, [("hello", hello), ("landing_state", landing)], metadata=metadata)
         self.peers.add(peer)
-        self.counts["accepted"] += 1
+        self.counts["accepted_metadata" if metadata else "accepted"] += 1
         peer.tasks = [asyncio.create_task(peer.write_loop()), asyncio.create_task(peer.read_loop(reader))]
 
     async def _watch(self) -> None:
@@ -451,8 +497,7 @@ class Daemon:
         except OSError as e:
             raise StartError("bind_failed", f"{self.cfg.bind}: {e.strerror or e}") from None
 
-    def _prepare_socket_path(self) -> None:
-        path = self.cfg.socket_path
+    def _prepare_socket_path(self, path: str) -> None:
         d = os.path.dirname(os.path.abspath(path))
         try:
             if not os.path.isdir(d):
@@ -477,15 +522,21 @@ class Daemon:
             raise StartError("socket_failed", f"{path}: {e.strerror or e}") from None
 
     async def _serve_socket(self) -> None:
-        self._prepare_socket_path()
+        self.server = await self._serve_one(self.cfg.socket_path, self._accept)
+        if self.cfg.metadata_socket_path is not None:
+            self.meta_server = await self._serve_one(self.cfg.metadata_socket_path, self._accept_metadata)
+
+    async def _serve_one(self, path: str, accept) -> asyncio.base_events.Server:
+        self._prepare_socket_path(path)
         old = os.umask(0o177)
         try:
-            self.server = await asyncio.start_unix_server(self._accept, path=self.cfg.socket_path)
+            server = await asyncio.start_unix_server(accept, path=path)
         except OSError as e:
-            raise StartError("socket_failed", f"{self.cfg.socket_path}: {e.strerror or e}") from None
+            raise StartError("socket_failed", f"{path}: {e.strerror or e}") from None
         finally:
             os.umask(old)
-        os.chmod(self.cfg.socket_path, 0o600)
+        os.chmod(path, 0o600)
+        return server
 
     # ------------------------------------------------------------ run
 
@@ -496,6 +547,7 @@ class Daemon:
         try:
             self._take_lease()
             self.receptor = self._load()
+            self.projector.names = frozenset(e.name for e in self.receptor.lst.manifest)
             self.receptor.snapshots = self.snapshots
             self.udp = self._bind_udp()
             self.intake = self.receptor.intake = self._make_intake(loop)
@@ -531,6 +583,8 @@ class Daemon:
                 self._hear_at.cancel()
             sys.setswitchinterval(switch)
             self.server.close()
+            if self.meta_server is not None:
+                self.meta_server.close()
             if self.failed is None:
                 try:
                     self.receptor.bye()
@@ -652,11 +706,12 @@ class Daemon:
         self.peers.clear()
 
     def _cleanup_files(self) -> None:
-        if self.server is not None and os.path.lexists(self.cfg.socket_path):
-            try:
-                os.unlink(self.cfg.socket_path)
-            except OSError:
-                pass
+        for server, path in ((self.server, self.cfg.socket_path), (self.meta_server, self.cfg.metadata_socket_path)):
+            if server is not None and os.path.lexists(path):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
         if self.udp is not None:
             self.udp.close()
         if self._lease is not None:

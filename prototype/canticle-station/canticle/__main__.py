@@ -468,6 +468,12 @@ def cmd_tap(a) -> int:
     if a.unsafe_raw and not a.json:
         print("--unsafe-raw applies only with --json", file=sys.stderr)
         return 1
+    if a.metadata_only and (not a.json or a.unsafe_raw):
+        print("--metadata-only applies only with --json, and never with --unsafe-raw", file=sys.stderr)
+        return 1
+    if a.metadata_socket and not a.metadata_only:
+        print("--metadata-socket applies only with --metadata-only", file=sys.stderr)
+        return 1
     try:
         tune = [parse_tune(t) for t in a.tune] if a.tune else None
     except ValueError as e:
@@ -479,9 +485,9 @@ def cmd_tap(a) -> int:
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(sig, stop.set)
-        return await tap(sock, TapView(tune), sys.stdout, follow=a.follow, as_json=a.json,
-                         raw=a.unsafe_raw, timeout_s=a.timeout,
-                         stop=stop)
+        return await tap(sock, TapView(tune, metadata=a.metadata_only), sys.stdout, follow=a.follow, as_json=a.json,
+                         raw=a.unsafe_raw, timeout_s=a.timeout, stop=stop, metadata=a.metadata_only,
+                         metadata_socket=a.metadata_socket)
 
     try:
         return asyncio.run(main())
@@ -529,6 +535,7 @@ def cmd_shape(a) -> int:
 
 def cmd_daemon(a) -> int:
     from .daemon import Daemon, DaemonConfig, default_socket_path, default_state_dir
+    from .metadata import metadata_socket_path
     try:
         manifest, bind, multicast, source = _locators(a)
     except stations.StationsError as e:
@@ -540,11 +547,15 @@ def cmd_daemon(a) -> int:
               file=sys.stderr)
         return 1
     uids = frozenset(a.allow_uid) if a.allow_uid else frozenset({os.getuid()})
-    cfg = DaemonConfig(manifest=manifest, bind=bind, multicast=multicast, socket_path=sock,
+    if a.no_metadata_socket and a.metadata_socket:
+        print("--metadata-socket and --no-metadata-socket exclude each other", file=sys.stderr)
+        return 1
+    meta = None if a.no_metadata_socket else (a.metadata_socket or metadata_socket_path(sock))
+    cfg = DaemonConfig(manifest=manifest, bind=bind, multicast=multicast, socket_path=sock, metadata_socket_path=meta,
                        state_dir=a.state_dir or default_state_dir(), allowed_uids=uids,
                        health_interval_ms=int(a.health_interval * 1000))
     print(json.dumps({"daemon": {"manifest": manifest, "bind": bind, "multicast": multicast, "socket": sock,
-                                 "state_dir": cfg.state_dir, "allowed_uids": sorted(uids),
+                                 "metadata_socket": meta, "state_dir": cfg.state_dir, "allowed_uids": sorted(uids),
                                  "stations": str(source) if source else None}}), file=sys.stderr, flush=True)
 
     async def main() -> int:
@@ -926,6 +937,10 @@ def main(argv=None) -> int:
     _locator_args(dm)
     dm.add_argument("--socket", help="unix socket path (default $XDG_RUNTIME_DIR/canticle/daemon.sock; "
                     "its directory must be 0700)")
+    dm.add_argument("--metadata-socket", help="the metadata-only socket: every record projected to a closed list of "
+                    "metadata fields before it is written, never payload, key ids or health detail (default: "
+                    "daemon.metadata.sock beside --socket; same uid check)")
+    dm.add_argument("--no-metadata-socket", action="store_true", help="serve no metadata-only socket")
     dm.add_argument("--state-dir", help="safety state and lease (default $XDG_STATE_HOME/canticle/daemon)")
     dm.add_argument("--allow-uid", type=int, action="append", help="uid allowed to connect (repeatable; default: own uid)")
     dm.add_argument("--health-interval", type=float, default=10.0, help="seconds between health records")
@@ -992,6 +1007,12 @@ def main(argv=None) -> int:
                     "and each item is marked untrusted with the §14.13 notice")
     tp.add_argument("--unsafe-raw", action="store_true", help="with --json: the daemon's records as received, "
                     "nothing defanged or marked (for debugging; never pass this output to a session)")
+    tp.add_argument("--metadata-only", action="store_true", help="with --json: read the daemon's metadata-only socket, "
+                    "never the full one, so this process is sent no body, purpose, state key, lens, lineage, body "
+                    "reference, key id or idem; each item is printed as identity, timing, admission and the signature "
+                    "verdict. Refused, with no fallback, when the daemon serves no metadata socket")
+    tp.add_argument("--metadata-socket", help="with --metadata-only: the daemon's metadata socket (default "
+                    "daemon.metadata.sock beside --socket)")
     tp.add_argument("--timeout", type=float, default=5.0, help="seconds to wait to connect and for the snapshot")
     tp.set_defaults(fn=cmd_tap)
 

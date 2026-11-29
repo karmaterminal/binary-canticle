@@ -735,6 +735,10 @@ class Listener:
                 return isinstance(body, dict) and 1 in body
         return None
 
+    #: Every word ``presence_state`` returns; the metadata socket's allowlist imports it (metadata.py).
+    PRESENCE_STATES = ("UNOBSERVABLE", "UNOBSERVABLE:signed_off", "ROOT_UNKNOWN", "UNEQUIPPED_PRESENT",
+                       "EQUIPPED_SPEAKING", "EQUIPPED_QUIET")
+
     def presence_state(self, kid: bytes, now_ms: int) -> str:
         st = self.stations.get(kid)
         if st is None or st.last_beacon is None:
