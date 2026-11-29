@@ -1292,11 +1292,11 @@ on the frame would count one result more than once.
     `[proposed: #199]`.
   - **A held line lost to a crash is dropped** (🕯, review on #199). The line is not durable: the store keeps
     only a candidate's 64 bytes, and this RFC keeps no raw stream bytes (above), so nothing can rebuild a
-    lost line. So an ingester restart is treated as an unreachable window. It opens at the heard time of the
+    lost line. So an ingester restart MUST be treated as an unreachable window. It opens at the heard time of the
     last line the ingester had pushed, which it reads back from the metric store, and it closes at the
     ingester's first successful recovery read after the restart. Every airing heard in it, a line still held
-    at the crash and one classified but not yet pushed included, is dropped: never a result, never content,
-    and its lineage is never read. At the closing read the ingester runs the same overlap query, and marks
+    at the crash and one classified but not yet pushed included, MUST be dropped: never a result, never
+    content, and its lineage is never read. At the closing read the ingester runs the same overlap query, and marks
     report one `result_gap` for the stream and window, as above. While the ingester is down, a mark reads
     the stream as `store_unreachable`, never quiet, since it cannot reach the store's classification through
     the ingester `[proposed: #199]`. This bounded option needs no new durable state and reuses the gap
