@@ -23,7 +23,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from canticle import intake, listener, runner, wire
 from canticle.ids import stream_id
 from canticle.intake import BEACON, OTHER, Intake, READ_BATCH, peek_stream
-from canticle.daemon import RETRY_S, Daemon
+from canticle.daemon import HEAR_BATCH, RETRY_S, Daemon
 from canticle.manifest import Manifest, StationEntry
 from test_daemon import SK, DaemonCase, until
 
@@ -138,19 +138,87 @@ class ReaderWakeTest(DaemonCase):
         self.assertLessEqual(elapsed, 1.0)
         self.assertEqual(calls, 1)
 
-    def test_a_wake_may_be_posted_again_after_the_pending_turn_starts(self):
+    def test_what_a_turn_publishes_is_written_before_the_next_turn_however_often_the_reader_wakes(self):
+        """#177 RED: under a flood the reader reopens a lane during every turn. That wake must not post a second intake
+        turn beside the one the loop schedules itself, or the next turn runs ahead of the connection's writer and every
+        frame is published a turn late (PLAN's B1 and B2 assume it goes out in its own turn plus the writer).
+
+        The real loop, scheduling, ``Peer`` and client; each turn is modelled: it takes the reader's wake (its real
+        callback, as ``Intake.offer`` calls it when a stream it emptied fills again), works 2 ms, and publishes a line.
+        """
+        turns = 40
+
+        async def scenario(d, port):
+            c = await self.connect(d)
+            await until(lambda: len(c.lines) == 2, what="hello and landing_state")
+            peer = next(iter(d.peers))
+            ran, late = [], []
+
+            def turn():
+                i = len(ran)
+                ran.append(i)
+                if peer.queue:                     # what an earlier turn published is still unwritten
+                    late.append(i)
+                if i + 1 < turns:                  # the reader, between this turn's take and its publication: the
+                    d.intake.wake()                # flood refills what the take emptied, until its last turn
+                time.sleep(0.002)
+                d.intake.took = HEAR_BATCH
+                d.publish("frame", b'{"turn":%d}\n' % i)
+
+            with mock.patch.object(d, "_hear_batch", turn), \
+                    mock.patch.object(d.intake, "waiting", lambda: len(ran) < turns):
+                d.intake.wake()
+                await until(lambda: len(ran) == turns and not peer.queue, what="the backlog heard and written")
+                await asyncio.sleep(0.05)          # nothing more is scheduled once it is empty
+            return ran, late, len(c.lines)
+
+        (ran, late, lines), code = self.run_with(scenario)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(ran), turns)
+        self.assertEqual(lines, 2 + turns)
+        self.assertEqual(late, [], f"{len(late)} of {turns} turns started with an earlier turn's line unwritten")
+
+    def test_a_wake_is_posted_again_once_a_turn_finds_nothing_more_to_hear(self):
         async def run():
             d = Daemon(self.cfg())
-            called = asyncio.Event()
-            d._hear_queued = called.set
+            d.intake = mock.Mock(stopped=False, took=1, waiting=lambda: False)
+            heard = asyncio.Event()
+            d._hear_batch = heard.set
             loop = asyncio.get_running_loop()
             d._wake_from_reader(loop)
-            await asyncio.wait_for(called.wait(), 1.0)
-            called.clear()
+            await asyncio.wait_for(heard.wait(), 1.0)
+            heard.clear()
             d._wake_from_reader(loop)
-            await asyncio.wait_for(called.wait(), 1.0)
+            await asyncio.wait_for(heard.wait(), 1.0)
+            return d._turn_pending, d._hear_at
 
-        asyncio.run(run())
+        self.assertEqual(asyncio.run(run()), (False, None))
+
+    def test_a_wake_while_the_retry_timer_waits_is_heard_at_once_and_the_timer_adds_no_turn(self):
+        """A turn that finds every budget spent leaves the timer, and the reader free to wake the loop sooner (a newcomer may
+        be heard on the slice). The timer is then cancelled; one that fires before the reader's turn runs hears nothing."""
+        async def run():
+            d = Daemon(self.cfg())
+            more = [True]
+            d.intake = mock.Mock(stopped=False, took=0, waiting=lambda: more[0])
+            turns = []
+            d._hear_batch = lambda: turns.append(d.intake.took)
+            loop = asyncio.get_running_loop()
+            d._wake_from_reader(loop)
+            await until(lambda: turns == [0])
+            timer = d._hear_at
+            self.assertIsInstance(timer, asyncio.TimerHandle)
+            self.assertFalse(d._turn_pending)
+            d._wake_from_reader(loop)              # the reader, before the timer is due
+            d._retry()                             # the timer, had it come due before the reader's turn ran
+            self.assertEqual(turns, [0])
+            d.intake.took, more[0] = 1, False
+            await until(lambda: len(turns) == 2)
+            self.assertTrue(timer.cancelled())
+            await asyncio.sleep(3 * RETRY_S)
+            return turns, d._turn_pending, d._hear_at
+
+        self.assertEqual(asyncio.run(run()), ([0, 1], False, None))
 
     def test_a_closed_loop_does_not_leave_the_wake_latched(self):
         class Closed:
@@ -160,7 +228,7 @@ class ReaderWakeTest(DaemonCase):
 
         d = Daemon(self.cfg())
         d._wake_from_reader(Closed())
-        self.assertFalse(d._reader_wake_pending)
+        self.assertFalse(d._turn_pending)
 
 
 class PeekTest(unittest.TestCase):
