@@ -28,11 +28,11 @@ socket:
   one entry (514 free; 513 when nothing is live), and the connection is closed as stalled otherwise.
   Snapshot records are never dropped: one unwritten for 2 s closes the connection;
 - metadata-only connections (#201): with ``metadata_socket_path`` set, a second socket beside the first, made and
-  checked the same way, with the same uid check, connection cap and queue rules. Every record is projected by
-  ``metadata.Projector`` (a whitelist by type and field, values checked against their closed sets) before its line is
-  queued for a connection on that socket, so no payload, key id, idem or health detail is ever written to one. A record
-  the projection refuses closes every metadata connection and is written to none of them (``closed_projection_error``);
-  full connections are not affected;
+  checked the same way, with the same uid check and queue rules, and a connection cap of its own (16). Every record
+  is projected by ``metadata.Projector`` (a whitelist by type and field, values checked against their closed sets,
+  station names against the manifest's) before its line is queued for a connection on that socket, so no payload,
+  key id, idem or health detail is ever written to one. A record the projection refuses closes every metadata
+  connection and is written to none of them (``closed_projection_error``); full connections are not affected;
 - a clean stop emits ``bye``; a failure to start emits ``fatal`` (on stderr: no
   connection exists yet) and exits non-zero;
 - fair admission (#171): datagrams wait in ``intake.py``'s queues, filled by a thread that only reads the
@@ -73,6 +73,7 @@ from .records import (DROPPABLE, HEALTH_INTERVAL_MS, MAX_DEPTH, MAX_LINE, RECORD
 
 QUEUE_MAX = 1024          # records per connection (§14.18.2 [PROPOSED DEFAULT])
 MAX_PEERS = 16            # connections (§14.18.2 [PROPOSED DEFAULT])
+MAX_METADATA_PEERS = 16   # metadata-socket connections, a cap of their own (🌿's S3 on #201)
 WRITE_BOUND_S = 2.0       # a non-droppable record unwritten this long closes its connection
 WATCH_S = 0.05            # how often the write bound is checked
 TICK_MS = 250
@@ -108,6 +109,7 @@ class DaemonConfig:
     multicast: bool = False
     allowed_uids: frozenset = field(default_factory=lambda: frozenset({os.getuid()}))
     max_peers: int = MAX_PEERS
+    max_metadata_peers: int = MAX_METADATA_PEERS
     queue_max: int = QUEUE_MAX
     write_bound_s: float = WRITE_BOUND_S
     snapshot_entries_max: int = SNAPSHOT_ENTRIES_MAX
@@ -235,7 +237,7 @@ class Daemon:
         self.projector = Projector()
         self.ready = False
         self.counts = {"accepted": 0, "accepted_metadata": 0, "refused_uid": 0, "refused_full": 0,
-                       "refused_not_ready": 0,
+                       "refused_metadata_full": 0, "refused_not_ready": 0,
                        "closed_stalled": 0, "closed_queue_full": 0, "closed_eof": 0, "closed_write_error": 0,
                        "closed_snapshot_error": 0, "closed_projection_error": 0, "dropped": 0, "receive_errors": 0}
         self.snapshots = dict.fromkeys(SNAPSHOT_COUNTERS, 0)   # reported in `health` as `snapshots`
@@ -420,8 +422,10 @@ class Daemon:
             self.counts["refused_not_ready"] += 1
             writer.transport.abort()
             return
-        if len(self.peers) >= self.cfg.max_peers:
-            self.counts["refused_full"] += 1
+        # Each socket has its own cap, so metadata readers can never lock a binding out of the full socket (#201).
+        cap = self.cfg.max_metadata_peers if metadata else self.cfg.max_peers
+        if sum(1 for p in self.peers if p.metadata == metadata) >= cap:
+            self.counts["refused_metadata_full" if metadata else "refused_full"] += 1
             writer.transport.abort()
             return
         # One step, no await: the bootstrap is the latest hello and landing_state, and the peer joins the
@@ -543,6 +547,7 @@ class Daemon:
         try:
             self._take_lease()
             self.receptor = self._load()
+            self.projector.names = frozenset(e.name for e in self.receptor.lst.manifest)
             self.receptor.snapshots = self.snapshots
             self.udp = self._bind_udp()
             self.intake = self.receptor.intake = self._make_intake(loop)

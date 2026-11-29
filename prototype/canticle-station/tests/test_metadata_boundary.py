@@ -60,6 +60,41 @@ def metadata_path(d) -> str:
     return os.path.join(os.path.dirname(d.cfg.socket_path), "daemon.metadata.sock")
 
 
+class Capture:
+    """Every byte this process reads from any socket while active: what stream readers are fed, and what plain
+    ``socket.recv`` returns (a tap may read before it hands a socket to a stream reader)."""
+
+    def __init__(self):
+        self.seen = []
+        self._feed, self._recv = asyncio.StreamReader.feed_data, socket.socket.recv
+        cap = self
+
+        def feed(reader, data):
+            cap.seen.append(bytes(data))
+            return cap._feed(reader, data)
+
+        def recv(sock, *a, **kw):
+            data = cap._recv(sock, *a, **kw)
+            cap.seen.append(bytes(data))
+            return data
+
+        self._patches = [mock.patch.object(asyncio.StreamReader, "feed_data", feed),
+                         mock.patch.object(socket.socket, "recv", recv)]
+
+    def __enter__(self):
+        for p in self._patches:
+            p.start()
+        return self
+
+    def __exit__(self, *exc):
+        for p in self._patches:
+            p.stop()
+
+    @property
+    def data(self) -> bytes:
+        return b"".join(self.seen)
+
+
 class MetadataBoundaryCase(SnapshotCase):
     def cfg(self, name="d", **kw):
         """The daemon as ``canticle daemon`` starts it: the metadata socket beside the full one."""
@@ -171,18 +206,14 @@ class TapProcessBoundaryTest(MetadataBoundaryCase):
     def test_tap_metadata_only_process_never_receives_payload(self):
         """Every byte any stream reader in this process is fed while ``tap --json --metadata-only`` runs, one-shot
         and followed through an item, a pluck, a presence change and health: no payload, no key id, no idem, no
-        health detail. The tap's printed output carries none either."""
-        orig = asyncio.StreamReader.feed_data
-        seen = []
-
-        def tee(reader, data):
-            seen.append(bytes(data))
-            return orig(reader, data)
+        health detail. The tap's printed output carries none either. (Since 🌿's S4 the tap reads the hello with
+        socket.recv before a stream reader takes over, so ``Capture`` watches both.)"""
+        cap = Capture()
 
         async def scenario(d, port):
             st = self.station()
             self.payload(d, st)
-            with mock.patch.object(asyncio.StreamReader, "feed_data", tee):
+            with cap:
                 one = io.StringIO()
                 code = await tap(d.cfg.socket_path, TapView(), one, as_json=True, metadata=True, timeout_s=3)
                 out = io.StringIO()
@@ -204,7 +235,7 @@ class TapProcessBoundaryTest(MetadataBoundaryCase):
 
         (code, one, follow_code, followed, kid), _ = self.run_with(scenario)
         self.assertEqual((code, follow_code), (0, 0))
-        received = b"".join(seen)
+        received = cap.data
         self.assert_no_payload(received, kid, "bytes the tap process received")
         self.assertIn(b'"metadata_only"', received, "the tap read the metadata socket")
         self.assert_no_payload((one + followed).encode(), kid, "what the tap printed")
@@ -220,18 +251,13 @@ class TapProcessBoundaryTest(MetadataBoundaryCase):
     def test_tap_metadata_only_refuses_a_daemon_without_the_metadata_socket(self):
         """Fail closed: a daemon that serves no metadata socket (an older daemon, or one started without it) is
         refused, and the tap never connects to the full socket instead."""
-        orig = asyncio.StreamReader.feed_data
-        seen = []
-
-        def tee(reader, data):
-            seen.append(bytes(data))
-            return orig(reader, data)
+        cap = Capture()
 
         async def scenario(d, port):
             self.payload(d, self.station())
             accepted = d.counts["accepted"]
             self.assertFalse(os.path.exists(metadata_path(d)))
-            with mock.patch.object(asyncio.StreamReader, "feed_data", tee):
+            with cap:
                 with self.assertRaises(TapError) as cm:
                     await tap(d.cfg.socket_path, TapView(), io.StringIO(), as_json=True, metadata=True, timeout_s=2)
                 await asyncio.sleep(0.3)    # let the daemon's loop accept anything that did connect, before counting
@@ -241,42 +267,7 @@ class TapProcessBoundaryTest(MetadataBoundaryCase):
         self.assertEqual((err.reason, err.code), ("no_metadata_socket", 1))
         self.assertIn("never falls back", err.detail)
         self.assertEqual(connects, 0, "no connection to the full socket")
-        self.assertEqual(b"".join(seen), b"")
-
-
-class Capture:
-    """Every byte this process reads from any socket while active: what stream readers are fed, and what plain
-    ``socket.recv`` returns (a tap may read before it hands a socket to a stream reader)."""
-
-    def __init__(self):
-        self.seen = []
-        self._feed, self._recv = asyncio.StreamReader.feed_data, socket.socket.recv
-        cap = self
-
-        def feed(reader, data):
-            cap.seen.append(bytes(data))
-            return cap._feed(reader, data)
-
-        def recv(sock, *a, **kw):
-            data = cap._recv(sock, *a, **kw)
-            cap.seen.append(bytes(data))
-            return data
-
-        self._patches = [mock.patch.object(asyncio.StreamReader, "feed_data", feed),
-                         mock.patch.object(socket.socket, "recv", recv)]
-
-    def __enter__(self):
-        for p in self._patches:
-            p.start()
-        return self
-
-    def __exit__(self, *exc):
-        for p in self._patches:
-            p.stop()
-
-    @property
-    def data(self) -> bytes:
-        return b"".join(self.seen)
+        self.assertEqual(cap.data, b"")
 
 
 class MisdirectedMetadataSocketTest(MetadataBoundaryCase):
@@ -452,6 +443,128 @@ class RemovedStationTest(MetadataBoundaryCase):
         self.assertTrue(presence, "the removed station's presence row was sent")
         self.assertNotIn(kid, data.decode(), "the removed station's key id went out")
         self.assertEqual({p["station"]["name"] for p in presence}, {None})
+
+
+class FatalTest(MetadataBoundaryCase):
+    def test_fatal_reaches_a_metadata_client_as_its_reason_only(self):
+        """A failed save ends the run with fatal; on the metadata socket it is the reason alone, never its detail."""
+        async def scenario(d, port):
+            r, w = await asyncio.open_unix_connection(metadata_path(d))
+            w.write(REQUEST)
+            await w.drain()
+            buf = bytearray()
+            while b'"type":"snapshot_end"' not in buf:
+                buf.extend(await asyncio.wait_for(r.read(65536), 5))
+            with mock.patch("canticle.listener.atomic_write_json", side_effect=OSError(28, f"{MARK} no space")):
+                self.sing(d, self.station(), text=BODY)
+            while chunk := await asyncio.wait_for(r.read(65536), 5):
+                buf.extend(chunk)
+            return bytes(buf), list(self.logs)
+
+        (data, logs), code = self.run_with(scenario)
+        self.assertEqual(code, 1)
+        self.assertTrue(any(MARK in x for x in logs), "positive control: the full fatal's detail carries the marker")
+        [fatal] = [json.loads(x) for x in data.splitlines() if b'"type":"fatal"' in x]
+        self.assertEqual(set(fatal) - ENVELOPE, {"reason"})
+        self.assertEqual(fatal["reason"], "state_not_durable")
+        self.assertNotIn(MARK.encode(), data)
+
+
+class ProjectorValueTest(unittest.TestCase):
+    """Each kept value is checked, not only each kept key (🌿's untested list on 05f098f)."""
+
+    KEY = b"k" * 32
+
+    def p(self, **kw):
+        from canticle.metadata import Projector
+        return Projector(self.KEY, names={"cael"}, **kw)
+
+    def rec(self, type_, **f):
+        return {"v": RECORD_V, "type": type_, "rec_seq": 3, "run": "0a1b", **f}
+
+    def good_frame(self, **over):
+        r = {"idem": "canticle:00:1:1:1", "station": {"name": "cael", "principal": None}, "stream": "chatter",
+             "class": "chatter", "scope": "lan",
+             "frame": {"key_id": "00" * 8, "epoch": 1, "stream_id": 7, "seq": 3, "kind": "item"},
+             "times": {"issued_at": 1, "expires_at": 2, "heard_at": 3, "local_expiry_at": 4, "offset_ms": 0},
+             "admission": "verified", "disposition": "surface", "dedup": "first"}
+        r.update(over)
+        return r
+
+    def test_ref_is_keyed(self):
+        import hashlib
+        import hmac
+        from canticle.metadata import Projector
+        idem = "canticle:0011223344556677:1:00000007:3"
+        a, b = Projector(b"a" * 32), Projector(b"b" * 32)
+        want = hmac.new(b"a" * 32, f"frame\0{idem}".encode(), hashlib.sha256).hexdigest()[:16]
+        self.assertEqual(a.ref("frame", idem), want)
+        self.assertNotEqual(a.ref("frame", idem), b.ref("frame", idem))
+        self.assertNotEqual(Projector().ref("frame", idem), Projector().ref("frame", idem), "a fresh key per run")
+        for unkeyed in (idem, f"frame\0{idem}"):
+            self.assertNotEqual(a.ref("frame", idem), hashlib.sha256(unkeyed.encode()).hexdigest()[:16])
+        self.assertNotEqual(a.ref("frame", idem), a.ref("presence", idem), "kinds do not collide")
+        with self.assertRaises(Exception):
+            a.fields("frame", self.good_frame(idem=None))
+
+    def test_frame_values_outside_their_sets_are_null(self):
+        good = self.p().fields("frame", self.good_frame())
+        self.assertEqual((good["station"], good["stream"], good["class"], good["scope"], good["admission"],
+                          good["disposition"], good["dedup"], good["frame"]["kind"]),
+                         ({"name": "cael"}, "chatter", "chatter", "lan", "verified", "surface", "first", "item"))
+        bad = {"station": {"name": "rune"}, "stream": "Not A Stream", "class": MARK, "scope": MARK, "admission": MARK,
+               "disposition": MARK, "dedup": MARK}
+        for k, v in bad.items():
+            got = self.p().fields("frame", self.good_frame(**{k: v}))[k]
+            self.assertIn(got, (None, {"name": None}), k)
+        for k, v in {"epoch": MARK, "stream_id": "7", "seq": [3], "kind": MARK}.items():
+            fr = {**self.good_frame()["frame"], k: v}
+            self.assertIsNone(self.p().fields("frame", self.good_frame(frame=fr))["frame"][k], k)
+        times = {k: MARK for k in TIMES}
+        self.assertEqual(self.p().fields("frame", self.good_frame(times=times))["times"], dict.fromkeys(TIMES))
+        self.assertEqual(self.p().fields("frame", self.good_frame(scope=2))["scope"], 2, "a raw scope number is kept")
+        self.assertIsNone(self.p().fields("frame", self.good_frame(scope=True))["scope"])
+
+    def test_other_record_values_outside_their_sets(self):
+        p = self.p()
+        h = p.record(self.rec("health", state=MARK, reasons=["records_lost", MARK, 3], last_datagram_at=MARK))
+        self.assertEqual((h["state"], h["reasons"], h["last_datagram_at"]), (None, ["records_lost"], None))
+        pr = p.record(self.rec("presence", station={"name": "cael"}, key_id="00" * 8, state=MARK))
+        self.assertIsNone(pr["state"])
+        self.assertIsNone(p.record(self.rec("retract", idem="x", reason=MARK))["reason"])
+        he = p.record(self.rec("hello", manifest_sha256=MARK, join_snapshot="yes", pid=1, bind=MARK))
+        self.assertEqual(set(he) - ENVELOPE, set(WHITELIST["hello"]))
+        self.assertEqual((he["manifest_sha256"], he["join_snapshot"], he["metadata_only"]), (None, False, True))
+        end = p.record(self.rec("snapshot_end", watermark=MARK, count=1, truncated="yes", omitted=None))
+        self.assertEqual((end["watermark"], end["count"], end["truncated"], end["omitted"]), (None, 1, False, None))
+        fatal = p.record(self.rec("fatal", reason=f"{MARK} here", detail=MARK))
+        self.assertEqual(set(fatal) - ENVELOPE, {"reason"})
+        self.assertIsNone(fatal["reason"])
+        self.assertEqual(p.record(self.rec("fatal", reason="state_not_durable"))["reason"], "state_not_durable")
+        for bad_run in (MARK, 7, None):
+            with self.assertRaises(Exception):
+                p.record({**self.rec("bye"), "run": bad_run})
+
+    def test_a_name_is_a_manifest_name_and_never_the_key_id(self):
+        p = self.p()
+        p.names = frozenset({"cael", "abcdef0123456789"})
+        for station, kid, want in ((("cael"), "00" * 8, "cael"), ("rune", "00" * 8, None),
+                                   ("abcdef0123456789", "abcdef0123456789", None)):
+            pr = p.record(self.rec("presence", station={"name": station}, key_id=kid, state="ROOT_UNKNOWN"))
+            self.assertEqual(pr["station"], {"name": want}, station)
+        from canticle.metadata import Projector
+        self.assertEqual(Projector(self.KEY).fields("frame", self.good_frame())["station"], {"name": None},
+                         "no manifest names: every name is null")
+
+    def test_presence_states_are_the_listeners(self):
+        import inspect
+        import re
+        from canticle import metadata
+        from canticle.listener import Listener
+        words = set(re.findall(r'return "([A-Za-z_:]+)"', inspect.getsource(Listener.presence_state)))
+        self.assertTrue(words)
+        self.assertLessEqual(words, set(metadata.PRESENCE_STATES))
+        self.assertIs(metadata.PRESENCE_STATES, Listener.PRESENCE_STATES)
 
 
 class ErrorEchoTest(unittest.TestCase):

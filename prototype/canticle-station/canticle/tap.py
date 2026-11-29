@@ -31,6 +31,7 @@ import json
 import os
 import re
 import secrets
+import socket
 from typing import Callable, Optional, TextIO
 
 from . import finding
@@ -579,6 +580,80 @@ def render_change(kind: str, data: dict, now_ms: int) -> str:
     return f"[canticle:ended] the daemon failed ({data.get('reason')}); run tap again once it is back"
 
 
+def _same_socket(a: str, b: str) -> bool:
+    """True when two paths name one file: the same path once resolved, or the same device and inode."""
+    if os.path.realpath(a) == os.path.realpath(b):
+        return True
+    try:
+        sa, sb = os.stat(a), os.stat(b)
+    except OSError:
+        return False
+    return os.path.samefile(a, b) or (sa.st_dev, sa.st_ino) == (sb.st_dev, sb.st_ino)
+
+
+async def _first_line(loop, sock: socket.socket) -> Optional[bytes]:
+    """The connection's first line, read one byte at a time, so nothing after its newline leaves the kernel's buffer
+    for this process until the caller decides to read on. None if the peer closed first."""
+    buf = bytearray()
+    while len(buf) < MAX_LINE:
+        try:
+            b = await loop.sock_recv(sock, 1)
+        except ConnectionError:
+            return None
+        if not b:
+            return None
+        buf += b
+        if b == b"\n":
+            return bytes(buf)
+    return bytes(buf)
+
+
+async def _metadata_connect(path: str, socket_path: str, view: TapView, timeout_s: float):
+    """Connect to a metadata socket and read its hello before anything else (🌿's S4 on #201). Only a hello that says
+    ``metadata_only`` gets the join-snapshot request; anything else is refused with exit 1, having sent nothing and
+    read nothing past that first line. A path that is the full socket is refused before connecting."""
+    if _same_socket(path, socket_path):
+        raise TapError("not_metadata_socket", f"{path} is the daemon's full socket, not its metadata socket; "
+                       "--metadata-only never reads the full socket")
+    loop = asyncio.get_running_loop()
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.setblocking(False)
+    try:
+        try:
+            await asyncio.wait_for(loop.sock_connect(sock, path), timeout_s)
+        except FileNotFoundError:
+            why = (f"the daemon at {socket_path} serves no metadata socket at {path} (a daemon older than #201, or "
+                   "one started with --no-metadata-socket)") if os.path.exists(socket_path) else \
+                  f"no daemon metadata socket at {path} (is `canticle daemon` running?)"
+            raise TapError("no_metadata_socket", why + "; --metadata-only never falls back to the full socket")
+        except (ConnectionRefusedError, PermissionError, asyncio.TimeoutError, OSError) as e:
+            raise TapError("connect_failed", f"{path}: {e.__class__.__name__}: {e}")
+        try:
+            line = await asyncio.wait_for(_first_line(loop, sock), timeout_s)
+        except asyncio.TimeoutError:
+            raise TapError("timeout", f"no hello within {timeout_s:g}s; nothing was requested")
+        if line is None:
+            raise TapError("refused", "the daemon closed the connection before hello: this uid may not be allowed, "
+                           "the daemon may be starting, or it has too many connections")
+        try:
+            hello = json.loads(line)
+        except ValueError:
+            hello = None
+        if not (isinstance(hello, dict) and hello.get("v") == META_V and hello.get("type") == "hello"
+                and hello.get("metadata_only") is True):
+            raise TapError("not_metadata_socket", f"{path} did not open with a metadata-only hello; nothing was "
+                           "requested and nothing past its first line was read")
+        view.apply(hello)
+        try:
+            await loop.sock_sendall(sock, REQUEST)
+        except ConnectionError:
+            raise TapError("closed", "the daemon closed the connection after its hello")
+        return await asyncio.open_unix_connection(sock=sock, limit=MAX_LINE)
+    except BaseException:
+        sock.close()
+        raise
+
+
 async def tap(socket_path: str, view: TapView, out: TextIO, follow: bool = False, as_json: bool = False,
               raw: bool = False, timeout_s: float = 5.0, now_ms: Optional[Callable[[], int]] = None,
               stop: Optional[asyncio.Event] = None, metadata: bool = False,
@@ -588,7 +663,7 @@ async def tap(socket_path: str, view: TapView, out: TextIO, follow: bool = False
     With ``metadata`` (``--metadata-only``, JSON only) it connects to the daemon's metadata socket
     (``metadata_socket``, default beside ``socket_path``) and never to ``socket_path``: the daemon sends that socket
     metadata records only. If the metadata socket is not there it raises ``no_metadata_socket``; it never falls back
-    to the full socket."""
+    to the full socket. It requests the snapshot only after a ``metadata_only`` hello (``_metadata_connect``)."""
     if metadata and (raw or not as_json):
         raise TapError("usage", "--metadata-only applies only with --json, and never with --unsafe-raw")
     if view.metadata != metadata:
@@ -597,23 +672,22 @@ async def tap(socket_path: str, view: TapView, out: TextIO, follow: bool = False
     summarize = (lambda v, t: summary_metadata(v, t)) if metadata else (lambda v, t: summary_json(v, t, raw))
     from . import runner
     clock = now_ms or runner.now_ms
-    try:
-        reader, writer = await asyncio.wait_for(asyncio.open_unix_connection(path, limit=MAX_LINE), timeout_s)
-    except FileNotFoundError:
-        if not metadata:
-            raise TapError("no_daemon", f"no daemon socket at {path} (is `canticle daemon` running?)")
-        why = (f"the daemon at {socket_path} serves no metadata socket at {path} (a daemon older than #201, or one "
-               "started with --no-metadata-socket)") if os.path.exists(socket_path) else \
-              f"no daemon metadata socket at {path} (is `canticle daemon` running?)"
-        raise TapError("no_metadata_socket", why + "; --metadata-only never falls back to the full socket")
-    except (ConnectionRefusedError, PermissionError, asyncio.TimeoutError, OSError) as e:
-        raise TapError("connect_failed", f"{path}: {e.__class__.__name__}: {e}")
-    try:
+    if metadata:
+        reader, writer = await _metadata_connect(path, socket_path, view, timeout_s)
+    else:
         try:
-            writer.write(REQUEST)
-            await writer.drain()
-        except ConnectionError:      # aborted at accept (uid, not ready, full): reported below as refused
-            pass
+            reader, writer = await asyncio.wait_for(asyncio.open_unix_connection(path, limit=MAX_LINE), timeout_s)
+        except FileNotFoundError:
+            raise TapError("no_daemon", f"no daemon socket at {path} (is `canticle daemon` running?)")
+        except (ConnectionRefusedError, PermissionError, asyncio.TimeoutError, OSError) as e:
+            raise TapError("connect_failed", f"{path}: {e.__class__.__name__}: {e}")
+    try:
+        if not metadata:
+            try:
+                writer.write(REQUEST)
+                await writer.drain()
+            except ConnectionError:      # aborted at accept (uid, not ready, full): reported below as refused
+                pass
 
         async def next_record(deadline: Optional[float]):
             try:

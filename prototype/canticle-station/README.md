@@ -646,7 +646,8 @@ record per line.
 - **Metadata socket (#201).** A second socket, `daemon.metadata.sock` beside `daemon.sock` by default
   (`--metadata-socket PATH`; `--no-metadata-socket` serves none), carries every record as its metadata projection
   only: [The metadata-only socket](#the-metadata-only-socket-201-not-in-the-rfc). It is made and checked as the
-  first one is (same directory rules, mode 0600, `--allow-uid`), and shares its connection cap and queue rules.
+  first one is (same directory rules, mode 0600, `--allow-uid`), with the same queue rules and a cap of its own: at
+  most 16 metadata connections, beside the full socket's 16, so metadata readers cannot lock a binding out.
 - **Inbound.** A peer's first line may be a join-snapshot request ([Join snapshot](#join-snapshot-bc-1b-d36-84)). Publishing over the socket
   (sing/hush, §15) is not in this slice: every other line a peer sends is read, counted
   (`health.snapshots.ignored`) and discarded. End of stream from a peer closes its connection (a half-closed
@@ -902,13 +903,17 @@ before any byte is queued for a connection on the metadata socket:
   | `frame` | `ref`; `station` as `{name}`; `stream`; `class`; `scope`; `frame` as `{epoch, stream_id, seq, kind}`; `times` as `{issued_at, expires_at, heard_at, local_expiry_at, offset_ms}`; `admission`; `disposition`; `dedup` |
   | `retract` | `ref` (the withdrawn item's), `reason` |
   | `presence` | `ref`, `station` as `{name}`, `state` |
-  | `health` | `state`, `reasons` (`no_datagrams`, `records_lost`, `clock_skew`), `last_datagram_at` |
+  | `health` | `state`, `reasons` (any of `records.HEALTH_REASONS`: `no_datagrams`, `records_lost`, `clock_skew`, `socket_drops`, `datagrams_refused`), `last_datagram_at` |
   | `snapshot` | `snap_seq`, `entry` as `{frame: …}` or `{presence: …}`, projected as the rows above |
   | `snapshot_end` | `watermark`, `count`, `truncated`, `omitted` |
   | `fatal` | `reason` |
 
-  Each kept word is checked against its closed set (admissions, dispositions, retract reasons, presence states,
-  classes, scopes) or grammar (station and stream names, §5.3), and is sent as `null` if it fails.
+  Each kept word is checked against its closed set and is sent as `null` if it fails. The sets are imported from where
+  the words are made, never copied: admissions, dispositions, retract and health reasons from `records.py`, presence
+  states from `Listener.PRESENCE_STATES`, classes and scopes from `ids.py`; a test checks that every health reason
+  `records.py` appends and every presence state the listener returns is in them. A stream name must match the §5.3
+  grammar. A station name must be one of the manifest's names and not the record's own key id: the listener names a
+  station that has left the manifest by its key id, and that goes out as `null`.
 - **What it is never sent.** Body (text or base64), purpose, state key (for a finding, its incident name), lens,
   intensity, flags, hop, lineage, body reference, key ids, idems, the frame's hash and size, `reasons`,
   `versions`, `gap`, `principal`; from `hello`, the pid, bind address and versions; from `landing_state`, its
@@ -972,8 +977,14 @@ carries `untrusted: true`, the §14.13 notice and `sig` (from the record's admis
 `daemon.metadata.sock` beside `--socket`) and never to the full one, so the tap process is sent no body, purpose,
 state key, lens, lineage, body reference, key id or idem. If there is no metadata socket (a daemon older than #201,
 or one started with `--no-metadata-socket`) it exits 1 with `no_metadata_socket` and does not fall back to the full
-socket. It refuses any line that is not a metadata record, and a `hello` that does not say `metadata_only`, as a
-malformed stream (exit 2).
+socket.
+
+It sends nothing until the connection has opened with a metadata hello. It reads that first line one byte at a time,
+so nothing after it is read out of the kernel's buffer, and sends the join-snapshot request only if it is a
+`canticle-receptor-metadata/1` `hello` with `metadata_only: true`. Anything else (a record v1 hello, a line that is
+not JSON, a connection closed first) ends with exit 1 having sent nothing: `not_metadata_socket`, or `refused`. A
+`--metadata-socket` that is the full socket (the same path once resolved, or the same device and inode) is refused
+before connecting. After the hello, any line that is not a metadata record is a malformed stream (exit 2).
 
 It prints each item as `ref`, station and stream names, `class`, `scope`, `epoch`, `seq`, `stream_id`, `kind`, the
 issued, expiry, heard, local-expiry and offset times, `admission`, `disposition`, `dedup`, `sig`, and `eligible` with
@@ -1137,8 +1148,17 @@ CI (`.github/workflows/tests.yml`, job `station-tests`) runs the same suite from
   - the raw bytes on a plain socket, bootstrap, snapshot and live (frame, retract, presence, health): every line
     exactly the whitelist's fields (written out in the test, not imported), and no marker, key id, idem or health
     detail;
-  - every byte any stream reader in the process is fed while `tap --json --metadata-only` runs, one-shot and
-    followed through an item, a pluck, a presence change and health: none of them either;
+  - every byte the process reads (stream readers and `socket.recv`) while `tap --json --metadata-only` runs,
+    one-shot and followed through an item, a pluck, a presence change and health: none of them either;
+  - a `--metadata-socket` aimed at `daemon.sock`, directly or through a symlink: no connection, no request, no
+    payload byte; an endpoint whose hello is record v1 (pushing a payload frame right behind it): nothing read past
+    the hello line, nothing sent, exit 1;
+  - every health reason main can emit (`socket_drops` and `datagrams_refused` included) reaching a metadata client,
+    and every reason `records.py` appends being in the allowlist, which is `records.HEALTH_REASONS` itself;
+  - 16 metadata connections, then a full binding still connecting, and a 17th metadata connection refused;
+  - a station that has left the manifest (its key id starting with a letter, so it passes the name grammar): its
+    presence row goes out with `station.name` null, and its key id nowhere;
+  - `fatal` as its reason only, through a real failed save; the `ref` keyed per run; every per-field value check;
   - a record the projection refuses: the metadata connection is closed with nothing of it written or logged, and
     a full binding still gets it;
   - a daemon with no metadata socket: the tap is refused (`no_metadata_socket`) and opens no connection to the

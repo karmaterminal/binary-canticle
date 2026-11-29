@@ -30,23 +30,19 @@ import re
 from typing import Optional
 
 from .ids import CLASS_BY_NAME, SCOPES, STATION_NAME_RE, STREAM_NAME_RE
+from .listener import Listener
+from .records import ADMISSIONS, DISPOSITIONS, HEALTH_REASONS, RETRACT_REASONS
 
 META_V = "canticle-receptor-metadata/1"
 ENVELOPE = ("v", "type", "rec_seq", "run")
 TIMES = ("issued_at", "expires_at", "heard_at", "local_expiry_at", "offset_ms")
 
-# The closed sets each kept word must be in (records.py emits only these; anything else is sent as null).
-ADMISSIONS = frozenset(("verified", "duplicate", "capability_exceeded", "scope_violation", "hop_limit", "over_quota",
-                        "pluck_mismatch", "plucked", "superseded", "class_change", "equivocation"))
-DISPOSITIONS = frozenset(("surface", "ringbuffer_only", "drop", "quarantine_set", "no_op"))
-DEDUP = frozenset(("first", "resurfaced"))
-KINDS = frozenset(("item", "pluck"))
-RETRACT_REASONS = frozenset(("plucked", "superseded", "expired", "revoked", "quarantined", "held_expired",
-                             "held_plucked", "held_superseded"))
-PRESENCE_STATES = frozenset(("UNOBSERVABLE", "UNOBSERVABLE:signed_off", "ROOT_UNKNOWN", "UNEQUIPPED_PRESENT",
-                             "EQUIPPED_SPEAKING", "EQUIPPED_QUIET"))
-HEALTH_STATES = frozenset(("ok", "degraded"))
-HEALTH_REASONS = frozenset(("no_datagrams", "records_lost", "clock_skew"))
+# The closed sets each kept word must be in, imported from where the words are made (records.py and listener.py),
+# never copied, so a word added there passes here (🌿's S2 on #201). Anything else is sent as null.
+PRESENCE_STATES = Listener.PRESENCE_STATES
+DEDUP = ("first", "resurfaced")        # records.Receptor._frame
+KINDS = ("item", "pluck")              # records.Receptor._frame
+HEALTH_STATES = ("ok", "degraded")     # records.Receptor.health
 _REASON_RE = re.compile(r"^[a-z][a-z_]{0,31}\Z")
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}\Z")
 _RUN_RE = re.compile(r"^[0-9a-f]{1,64}\Z")
@@ -81,15 +77,20 @@ def _name(v, grammar) -> Optional[str]:
     return v if isinstance(v, str) and grammar.match(v) else None
 
 
-def _station(st) -> dict:
-    return {"name": _name(st.get("name") if isinstance(st, dict) else None, STATION_NAME_RE)}
-
-
 class Projector:
-    """Builds metadata records. ``ref`` keys are drawn once per instance (one per daemon run) and never sent."""
+    """Builds metadata records. ``ref`` keys are drawn once per instance (one per daemon run) and never sent.
 
-    def __init__(self, key: Optional[bytes] = None):
+    ``names`` is the manifest's station names: a ``station.name`` goes out only if it is one of them (and is not the
+    record's own key id), otherwise as null. The listener names a station that is not in the manifest by its key id
+    (``Listener._name``), so a grammar check alone would let a key id out as a name (🌿's S1 on #201)."""
+
+    def __init__(self, key: Optional[bytes] = None, names=()):
         self._key = key if key is not None else os.urandom(32)
+        self.names = frozenset(names)
+
+    def _station(self, st, key_id=None) -> dict:
+        name = _name(st.get("name") if isinstance(st, dict) else None, STATION_NAME_RE)
+        return {"name": name if name in self.names and name != key_id else None}
 
     def ref(self, kind: str, ident: str) -> str:
         return hmac.new(self._key, f"{kind}\0{ident}".encode(), hashlib.sha256).hexdigest()[:16]
@@ -106,7 +107,7 @@ class Projector:
         scope = r.get("scope")
         return {
             "ref": self._ident("frame", r.get("idem")),
-            "station": _station(r.get("station")),
+            "station": self._station(r.get("station"), (r.get("frame") or {}).get("key_id")),
             "stream": _name(r.get("stream"), STREAM_NAME_RE),
             "class": _word(r.get("class"), CLASS_BY_NAME),
             "scope": scope if _word(scope, SCOPES) else _int(scope),
@@ -119,7 +120,8 @@ class Projector:
         }
 
     def presence(self, r: dict) -> dict:
-        return {"ref": self._ident("presence", r.get("key_id")), "station": _station(r.get("station")),
+        return {"ref": self._ident("presence", r.get("key_id")),
+                "station": self._station(r.get("station"), r.get("key_id")),
                 "state": _word(r.get("state"), PRESENCE_STATES)}
 
     def fields(self, type_: str, r: dict) -> dict:

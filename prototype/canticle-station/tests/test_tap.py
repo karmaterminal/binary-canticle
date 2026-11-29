@@ -229,7 +229,7 @@ class RenderTest(unittest.TestCase):
                  body_ref={"url": "https://example.invalid/x", "sha256": "ab" * 32, "size": 1})
         return r
 
-    PROJECTOR = Projector(b"k" * 32)
+    PROJECTOR = Projector(b"k" * 32, names={"cael"})   # the manifest's station names
 
     def meta(self, type_, seq, **f):
         """A record as the daemon's metadata socket sends it (metadata.Projector)."""
