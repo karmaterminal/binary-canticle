@@ -86,6 +86,8 @@ const CAP_IDS_MAX = 4_096;
 /** Heard entries a continuing pull looks at per call, released or withheld. */
 const CONTINUING_SCAN_MAX = 200;
 const CONTINUING_WITHHELD_SHOWN = 32;
+/** Claims one continuing pull may make: the first, and one re-claim of a reduced result (workorder S2). */
+const CONTINUING_CLAIMS_MAX = 2;
 const PLUGIN_ID = "canticle";
 /** Retract reasons that say the item expired (records.py RETRACT_REASONS). */
 const EXPIRY_REASONS = new Set(["expired", "held_expired"]);
@@ -117,6 +119,7 @@ export class Binding {
   readonly exposure: ExposureLedger | null;
   /** capId → the generation it was first presented for, so one id is never accepted for another (rotation). */
   private readonly capIds = new Map<string, string>();
+  private continuingFlight: Promise<unknown> = Promise.resolve();
   private readonly routeProof: RouteProof;
   private readonly hasHostRouteProof: boolean;
   private readonly provenPayloadRoutes = new Set<string>();
@@ -836,7 +839,19 @@ export class Binding {
    * immediately before the return. Every other item is metadata with counts. A caller without the capability never
    * reaches this: tools.ts keeps today's listen for it, unchanged. A refusal releases nothing and moves no checkpoint;
    * a claim it leaves stays unoffered until the capability's death closes it (S4 signals that). */
-  async listenContinuing(
+  listenContinuing(
+    c: Caller,
+    p: Obj,
+    o: { capability: unknown; lifecycleRevision: string | null; agentId: string | null; toolCallId: string },
+  ): Promise<Result> {
+    // One continuing pull at a time per binding: a parallel call waits, then reads from the checkpoint the first one
+    // left, so two calls never claim and release one item twice (🌿's N4 on #214).
+    const run = this.continuingFlight.then(() => this.pullContinuing(c, p, o));
+    this.continuingFlight = run.catch(() => undefined);
+    return run;
+  }
+
+  private async pullContinuing(
     c: Caller,
     p: Obj,
     o: { capability: unknown; lifecycleRevision: string | null; agentId: string | null; toolCallId: string },
@@ -916,7 +931,7 @@ export class Binding {
       const key: keyof ContinuingCounts = air.state === "expired" ? (atRelease ? "expired_at_release" : "expired_before_pull")
         : air.state === "withdrawn" ? (atRelease ? "withdrawn_at_release" : "withdrawn")
         : air.state === "carried" ? (atRelease ? "carried_at_release" : "carried")
-        : atRelease ? "carried_at_release" : "gap";
+        : atRelease ? "gap_at_release" : "gap";
       counts[key] += 1;
       if (withheld.length < CONTINUING_WITHHELD_SHOWN) withheld.push({ ...entrySummary(e, air), at_release: atRelease });
     };
@@ -956,14 +971,17 @@ export class Binding {
     const render = (): string => {
       counts.released = picked.length;
       const head = [
-        `[canticle:listen] continuing reader, new for this session after ${this.cursor(after)}: ${picked.length} item(s) released${more ? ", more after these" : ""}; next=${this.cursor(last)}`,
+        `[canticle:listen] continuing reader, new for this session after ${this.cursor(after)}: ${picked.length} item(s) released${more ? ", more after these" : ""}; next=${this.cursor(unstable > 0 ? after : last)}`,
         `receive: ${rx.health}${rx.reasons.length > 0 ? ` (${rx.reasons.join(", ")})` : ""}; delivery: explicit read only`,
         `withheld, metadata only: expired_before_pull=${counts.expired_before_pull} withdrawn=${counts.withdrawn} carried=${counts.carried} gap=${counts.gap}; ` +
-          `at release: expired=${counts.expired_at_release} withdrawn=${counts.withdrawn_at_release} carried=${counts.carried_at_release}${unstable > 0 ? ` unstable=${unstable}` : ""}`,
+          `at release: expired=${counts.expired_at_release} withdrawn=${counts.withdrawn_at_release} carried=${counts.carried_at_release} gap=${counts.gap_at_release}${unstable > 0 ? ` unstable=${unstable}` : ""}`,
       ];
       return [...head, "", ...picked.map((x) => x.text)].join("\n\n").replace(/\n{3,}/g, "\n\n");
     };
     const incarnation = { sessionKey: c.sessionKey, sessionId: c.sessionId, lifecycleRevision: o.lifecycleRevision };
+    let claimId: string | null = null;
+    let claims = 0;
+    let supersededAny = false;
     const claimOf = async (text: string): Promise<string | Result> => {
       try {
         const { claimId } = await ledger.claim({
@@ -975,12 +993,15 @@ export class Binding {
         }, this.clock());
         return claimId;
       } catch (err) {
-        return this.refuse(tool, "exposure_unavailable", `the exposure ledger did not take the claim (${ledgerReason(err) ?? "claim refused"}), so nothing is released`);
+        return afterClaim("exposure_unavailable", `the exposure ledger did not take the claim (${ledgerReason(err) ?? "claim refused"})`);
       }
     };
+    /** A refusal from the fence on. It says what the ledger holds, since "nothing changed" may not be true there. */
     const afterClaim = (reason: string, detail: string): Result => {
+      if (claimId === null && !supersededAny) return this.refuse(tool, reason, `${detail}; no payload was released`);
       this.counts.refused += 1;
-      return { text: `[canticle:refused] ${tool}: ${reason}: ${detail}. No payload was released; the claim stays unoffered.`, details: { ok: false, refused: reason, detail } };
+      const held = claimId !== null ? "the claim stays unoffered" : "the earlier claim was superseded, never offered";
+      return { text: `[canticle:refused] ${tool}: ${reason}: ${detail}. No payload was released; ${held}.`, details: { ok: false, refused: reason, detail } };
     };
     /** Drop every picked item that is no longer on air; true when any was dropped. */
     const recheck = (): boolean => {
@@ -998,47 +1019,42 @@ export class Binding {
     const supersede = (claimId: string): Result | null => {
       try {
         ledger.supersede(claimId, this.clock());
+        supersededAny = true;
         return null;
       } catch (err) {
         return afterClaim(ledgerReason(err) ?? "exposure_unavailable", "the claim could not be superseded");
       }
     };
-    // 3. Fence: claim every item durably before any byte can return.
+    // 3-4. Fence, then release. After every claim (the first, or a re-claim when an item changed while a claim was
+    // awaited) the release checks run again in full: the host's revalidate(), the binding still running, the
+    // capability unexpired, every item still on air. Only a pass that finds no change reaches the synchronous guards.
+    // A change after the last allowed claim withholds everything (bc#214 B1).
     let text = render();
-    let claimId: string | null = null;
-    if (picked.length > 0) {
-      const claimed = await claimOf(text);
-      if (typeof claimed !== "string") return claimed;
-      claimId = claimed;
-    }
-    // 4. Release: the host's check again, then every item again, then the two synchronous guards.
-    try {
-      await cap.revalidate();
-    } catch {
-      return afterClaim("capability_not_current", "the host no longer holds this capability current");
-    }
-    if (this.state === null || !this.running) return afterClaim("not_running", "the canticle service stopped before release");
-    if (d.expiresAt <= this.clock()) return afterClaim("capability_not_current", "the capability expired before release");
-    if (claimId !== null && recheck()) {
-      // An item stopped being releasable while the claim was awaited: that claim is never offered, and the reduced
-      // result is claimed once more. A second change withholds everything.
-      const closed = supersede(claimId);
-      if (closed !== null) return closed;
-      claimId = null;
-      text = render();
+    for (;;) {
       if (picked.length > 0) {
         const claimed = await claimOf(text);
         if (typeof claimed !== "string") return claimed;
         claimId = claimed;
-        if (recheck()) {
-          const again = supersede(claimId);
-          if (again !== null) return again;
-          claimId = null;
-          unstable = picked.length;
-          picked = [];
-        }
+        claims += 1;
+      }
+      try {
+        await cap.revalidate();
+      } catch {
+        return afterClaim("capability_not_current", "the host no longer holds this capability current");
+      }
+      if (this.state === null || !this.running) return afterClaim("not_running", "the canticle service stopped before release");
+      if (d.expiresAt <= this.clock()) return afterClaim("capability_not_current", "the capability expired before release");
+      if (claimId === null || !recheck()) break;
+      // An item stopped being releasable while the claim was awaited: that claim is never offered.
+      const closed = supersede(claimId);
+      if (closed !== null) return closed;
+      claimId = null;
+      if (claims >= CONTINUING_CLAIMS_MAX) {
+        unstable = picked.length;
+        picked = [];
       }
       text = render();
+      if (picked.length === 0) break;
     }
     if (claimId !== null) {
       try {
@@ -1053,7 +1069,9 @@ export class Binding {
       return afterClaim("capability_not_current", "the capability is no longer current");
     }
     if (picked.length > 0) this.markTainted(c, now);
-    st.checkpoints[ckey] = { seq: Math.max(st.checkpoints[ckey]?.seq ?? 0, last), at: now };
+    // Items withheld only because they kept changing (unstable) may still be on air: the next pull reads them again.
+    const through = unstable > 0 ? after : last;
+    st.checkpoints[ckey] = { seq: Math.max(st.checkpoints[ckey]?.seq ?? 0, through), at: now };
     trimOldest(st.checkpoints, CHECKPOINTS_MAX);
     this.saveState();
     return {
@@ -1065,7 +1083,7 @@ export class Binding {
         view: "items",
         untrusted: picked.length > 0,
         from: this.cursor(after),
-        next: this.cursor(last),
+        next: this.cursor(unstable > 0 ? after : last),
         truncated: more,
         filtered,
         counts: { ...counts },

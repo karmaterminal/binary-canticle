@@ -45,7 +45,11 @@ export interface ContinuingReaderCapability {
   settlement?(toolCallId: string): unknown;
 }
 
-/** The ceiling's hash as this contract defines it: sha256 over the UTF-8 JSON of the tune list, in its given order. */
+/** The ceiling's hash, as this contract defines it for S4: sha256 over the UTF-8 bytes of `JSON.stringify(tune)`,
+ * where `tune` is exactly the string array the descriptor carries as `ceiling.tune`, in its given order, with no
+ * sorting or deduplication. The list holds strings only, so no object-key order can differ between the minter and this
+ * consumer; order and duplicates do change the hash. Shared vector (test "ceiling hash"):
+ * `["cael:chatter","*:alerts.*"]` → `45001f72670b960dadc5e8439c73ba92afad573b1b70aa124436a02b5dac3c43`. */
 export function ceilingSha256(tune: readonly string[]): string {
   return sha256(JSON.stringify(tune));
 }
@@ -61,16 +65,20 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object
 const isId = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= ID_MAX;
 const isTime = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v);
 const keysAre = (v: Record<string, unknown>, keys: string): boolean => Object.keys(v).sort().join("\0") === keys;
+/** Every own property is a data property, so no getter can answer differently at check and at use (🌿's N3, #214). */
+const plain = (v: object): boolean => Object.values(Object.getOwnPropertyDescriptors(v)).every((p) => !("get" in p) && !("set" in p));
+/** Frozen and plain: §3's "serializable grant facts", enforced here rather than assumed. */
+const fixed = (v: unknown): v is Record<string, unknown> => isObj(v) && Object.isFrozen(v) && plain(v);
 
 /** Why `v` is not a well-formed canticle.continuing-reader/1 capability for plugin `pluginId`, or null. A refusal
  * names fields, never values. A malformed capability is refused outright: there is no fallback to another path. */
 export function capabilityRefusal(v: unknown, pluginId: string): string | null {
   try {
-    if (!isObj(v) || !Object.isFrozen(v)) return "not a frozen capability";
+    if (!fixed(v)) return "not a frozen capability of data properties";
     if (typeof v.revalidate !== "function" || typeof v.assertCurrent !== "function") return "missing revalidate or assertCurrent";
     if (v.settlement !== undefined && typeof v.settlement !== "function") return "bad settlement";
     const d = v.descriptor;
-    if (!isObj(d) || !Object.isFrozen(d) || !keysAre(d, DESCRIPTOR_KEYS)) return "bad descriptor";
+    if (!fixed(d) || !keysAre(d, DESCRIPTOR_KEYS)) return "bad descriptor";
     if (d.version !== CONTINUING_READER_V) return "bad descriptor.version";
     if (d.pluginId !== pluginId) return "bad descriptor.pluginId";
     for (const k of ["capId", "pluginGeneration", "agentId", "sessionKey", "sessionId", "lifecycleRevision", "runId", "bindingRevision"]) {
@@ -78,14 +86,14 @@ export function capabilityRefusal(v: unknown, pluginId: string): string | null {
     }
     if (!isTime(d.expiresAt)) return "bad descriptor.expiresAt";
     const e = d.election;
-    if (!isObj(e) || !Object.isFrozen(e) || !keysAre(e, ELECTION_KEYS) || !isId(e.chainId) || !isId(e.originRunId) ||
+    if (!fixed(e) || !keysAre(e, ELECTION_KEYS) || !isId(e.chainId) || !isId(e.originRunId) ||
       !isTime(e.hop) || e.hop < 0 || !isTime(e.electedAt)) return "bad descriptor.election";
     const s = d.scope;
-    if (!isObj(s) || !Object.isFrozen(s) || !keysAre(s, "tool\0view") || s.tool !== "canticle_listen" || s.view !== "items") {
+    if (!fixed(s) || !keysAre(s, "tool\0view") || s.tool !== "canticle_listen" || s.view !== "items") {
       return "bad descriptor.scope";
     }
     const c = d.ceiling;
-    if (!isObj(c) || !Object.isFrozen(c) || !keysAre(c, "sha256\0tune") || !Array.isArray(c.tune) || !Object.isFrozen(c.tune) ||
+    if (!fixed(c) || !keysAre(c, "sha256\0tune") || !Array.isArray(c.tune) || !Object.isFrozen(c.tune) || !plain(c.tune) ||
       c.tune.length < 1 || c.tune.length > 16 || !c.tune.every((t) => typeof t === "string" && t.length <= 100)) {
       return "bad descriptor.ceiling";
     }
@@ -127,12 +135,14 @@ export type ContinuingCounts = {
   expired_at_release: number;
   withdrawn_at_release: number;
   carried_at_release: number;
+  /** Items that left the view between selection and release. */
+  gap_at_release: number;
 };
 
 export function emptyCounts(): ContinuingCounts {
   return {
     released: 0, expired_before_pull: 0, withdrawn: 0, carried: 0, gap: 0,
-    expired_at_release: 0, withdrawn_at_release: 0, carried_at_release: 0,
+    expired_at_release: 0, withdrawn_at_release: 0, carried_at_release: 0, gap_at_release: 0,
   };
 }
 

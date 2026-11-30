@@ -13,7 +13,8 @@ import { sha256 } from "../src/exposure.ts";
 import type { ExposureLedger, ExposureRow } from "../src/exposure-ledger.ts";
 import type { Obj } from "../src/records.ts";
 import { WriteOutcomeUnknown, writeJsonAtomic } from "../src/store.ts";
-import { type Tool, type ToolResult, createTool } from "../src/tools.ts";
+import { PUBLISH_TOOLS, type Tool, type ToolResult, createTool } from "../src/tools.ts";
+import { ceilingSha256 } from "../src/continuing-reader.ts";
 import { Clock, FakeDaemon, KEY_CAEL, makeBinding, removeDir, tempDir, waitFor } from "./helpers.ts";
 
 const DISCORD = "agent:rune:discord:channel:room";
@@ -248,7 +249,7 @@ test("payload only for on_air: carried, expired and withdrawn are metadata with 
     noPayload(r, "CARRIED-PAYLOAD", "EXPIRED-PAYLOAD", "WITHDRAWN-PAYLOAD");
     assert.deepEqual(counts(r), {
       released: 1, expired_before_pull: 1, withdrawn: 1, carried: 1, gap: 0,
-      expired_at_release: 0, withdrawn_at_release: 0, carried_at_release: 0,
+      expired_at_release: 0, withdrawn_at_release: 0, carried_at_release: 0, gap_at_release: 0,
     });
     assert.equal(r.details.canticle.untrusted, true);
     assert.deepEqual(calls, ["revalidate", "revalidate", "assertCurrent"]);
@@ -659,4 +660,89 @@ test("re-claim (B1 P3): the binding stops during the re-claim → refused, nothi
     await stopping;
     await env.close();
   }
+});
+
+// ------------------------------------------------------------------ 🌿's nits on #214
+
+test("ceiling hash (N1): sha256 of JSON.stringify(ceiling.tune) exactly as sent: the shared vector for S4", () => {
+  const tune = ["cael:chatter", "*:alerts.*"];
+  assert.equal(ceilingSha256(tune), "45001f72670b960dadc5e8439c73ba92afad573b1b70aa124436a02b5dac3c43");
+  assert.equal(ceilingSha(tune), ceilingSha256(tune), "the test fixture computes it the same way");
+  assert.notEqual(ceilingSha256([...tune].reverse()), ceilingSha256(tune), "order is part of the hash: no canonicalization");
+});
+
+test("ceiling hash (N1): a host that hashes a reordered list is refused, never accepted", async () => {
+  const env = await setup();
+  try {
+    await heard(env, surface(env, 1, "ORDER-HASH-PAYLOAD"));
+    const tune = ["cael:chatter", "*:*"];
+    const r = await listen(env, ctxOf(fake({ tune, ceiling: { tune, sha256: ceilingSha256([...tune].sort()) } }).cap));
+    refusedAs(r, "capability_invalid");
+    noPayload(r, "ORDER-HASH-PAYLOAD");
+  } finally { await env.close(); }
+});
+
+test("accessors (N3): a frozen capability or descriptor with a getter is refused, and the getter never runs", async () => {
+  const env = await setup();
+  try {
+    await heard(env, surface(env, 1, "GETTER-PAYLOAD"));
+    let ran = 0;
+    const good = fake();
+    const d = { ...(good.cap.descriptor as Obj) };
+    Object.defineProperty(d, "sessionKey", { get: () => { ran += 1; return DISCORD; }, enumerable: true });
+    const withGetterDescriptor = Object.freeze({ ...good.cap, descriptor: Object.freeze(d) });
+    const capWithGetter = {};
+    for (const [k, v] of Object.entries(good.cap)) Object.defineProperty(capWithGetter, k, k === "revalidate" ? { get: () => { ran += 1; return v; }, enumerable: true } : { value: v, enumerable: true });
+    for (const cap of [withGetterDescriptor, Object.freeze(capWithGetter)]) {
+      const r = await listen(env, ctxOf(cap));
+      refusedAs(r, "capability_invalid");
+      noPayload(r, "GETTER-PAYLOAD");
+    }
+    assert.equal(ran, 0);
+  } finally { await env.close(); }
+});
+
+test("parallel pulls (N4): two calls under one capability never release one item twice", async () => {
+  const env = await setup();
+  try {
+    await heard(env, surface(env, 1, "TWICE-PAYLOAD"));
+    const { cap } = fake();
+    const [a, b] = await Promise.all([listen(env, ctxOf(cap), {}, "call-a"), listen(env, ctxOf(cap), {}, "call-b")]);
+    assert.equal(a.details.ok, true);
+    assert.equal(b.details.ok, true);
+    const released = [a, b].filter((r) => (r.content[0]?.text ?? "").includes("TWICE-PAYLOAD"));
+    assert.equal(released.length, 1, "exactly one call releases the item");
+    assert.equal(rows(env).filter((x) => x.status === "claimed").length, 1, "and exactly one claim holds it");
+  } finally { await env.close(); }
+});
+
+test("unstable (N5): items withheld only by a second change are read again by the next pull", async () => {
+  const env = await setup();
+  try {
+    await heard(env, surface(env, 1, "U-A", 5_000));
+    await heard(env, surface(env, 2, "U-B", 10_000));
+    await heard(env, surface(env, 3, "U-C"));
+    env.writes.onWrite = (n) => { if (n === 2) env.clock.advance(6_000); }; // b expires before the re-claim's recheck
+    const { cap } = fake({}, { revalidate: (n) => { if (n === 2) env.clock.advance(6_000); } });
+    const r = await listen(env, ctxOf(cap));
+    assert.equal(r.details.ok, true, r.content[0]?.text);
+    noPayload(r, "U-A", "U-B", "U-C");
+    assert.equal(r.details.canticle.withheld_unstable, 1);
+    env.writes.onWrite = null;
+    const next = await listen(env, ctxOf(fake({ capId: "cap-2" }).cap), {}, "call-2");
+    assert.equal(next.details.ok, true);
+    assert.match(next.content[0]?.text ?? "", /U-C/, "the still-valid item was not passed over");
+    noPayload(next, "U-A", "U-B");
+  } finally { await env.close(); }
+});
+
+test("sing control (N7): the configured reader is never offered the publish tools", async () => {
+  const env = await setup();
+  try {
+    assert.equal(env.binding.cfg.publish.enabled, false);
+    for (const name of PUBLISH_TOOLS) {
+      const t = createTool(name, ctxOf(fake().cap), () => ({ binding: env.binding, failure: null, publish: env.binding.cfg.publish.enabled }));
+      assert.equal(t, null, `${name} is not offered`);
+    }
+  } finally { await env.close(); }
 });
