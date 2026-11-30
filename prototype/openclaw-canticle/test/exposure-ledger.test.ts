@@ -27,11 +27,11 @@ function source(seq: number, run = "run-1"): { source: PayloadSource; rendered: 
 }
 
 function request(over: Partial<ClaimRequest> = {}, seqs: number[] = [1, 2]): ClaimRequest {
-  const sources = seqs.map((s) => source(s).source);
-  const resultText = seqs.map((s) => source(s).rendered).join("\n");
+  const items = seqs.map((s) => source(s));
+  const resultText = items.map((i) => i.rendered).join("\n");
   return {
     ...A, capId: "cap-1", runId: "run-wake-1", toolCallId: "call-1",
-    resultSha256: sha256(resultText), resultBytes: Buffer.byteLength(resultText), sources, ...over,
+    resultSha256: sha256(resultText), resultBytes: Buffer.byteLength(resultText), sources: items.map((i) => i.source), ...over,
   };
 }
 
@@ -136,7 +136,8 @@ test("vocabulary: a row carries frond-ear's claimed/offered/echoed fields, the m
   const root = tempDir();
   try {
     const ledger = open(root);
-    await ledger.claim(request({}, [1]), now);
+    const one = source(1); // render once: each render carries its own wrapper id
+    await ledger.claim(request({ sources: [one.source] }), now);
     const [row] = ledger.rowsFor(A);
     assert.ok(row);
     for (const field of VOCABULARY) assert.ok(Object.hasOwn(row, field), `row lacks ${field}`);
@@ -145,10 +146,10 @@ test("vocabulary: a row carries frond-ear's claimed/offered/echoed fields, the m
       "claim_id", "session_key", "session_id", "lifecycle_revision", "cap_id", "run_id", "tool_call_id", "receiver_run",
       "idem", "source", "result_sha256", "result_bytes", "status", "orphaned_at", "abandoned_at",
     ].sort());
-    const { source: s } = source(1);
-    assert.equal(row.idem, s.idem);
-    assert.deepEqual(row.source, s);
-    assert.equal(row.source.renderedSha256, sha256(source(1).rendered));
+    assert.equal(row.idem, one.source.idem);
+    assert.deepEqual(row.source, one.source);
+    assert.equal(row.source.renderedSha256, sha256(one.rendered));
+    assert.equal(row.source.sourceBody?.textSha256, sha256(one.text));
     assertNoPayload(readFileSync(ledgerFile(root), "utf8"));
   } finally { removeDir(root); }
 });
