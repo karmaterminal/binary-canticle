@@ -2601,6 +2601,69 @@ class DaemonIntakeTest(DaemonCase):
             await until(lambda: d.receptor.counters["unverified"]["expired"] == 1)
         self.assertEqual(self.run_with(scenario)[1], 0)
 
+    def test_a_copy_past_the_items_life_does_not_refresh_presence(self):
+        """bc#191: an ITEM's dedup entry is kept to its local expiry cap, past its local expiry. The intake's digest
+        memory must still end at the local expiry, so a copy heard after it is judged again (and refused `expired`),
+        not dropped as a repeat that refreshes its stream's presence (§8.6)."""
+        now = runner.now_ms()
+        f = item(SK, 1, now=now - 30_000, expires_at=now + 400)    # first heard late in its life: cap ≫ local expiry
+        kid, chat = wire.key_id(wire.public_key_bytes(SK)), stream_id("chatter")
+        async def scenario(d, port):
+            c = await self.joined(d)
+            self.send(port, f)
+            await until(lambda: self.frames(c))
+            until_ms = [r.until for r in d.intake.repeats.values() if len(r.ident) == 4]
+            heard = d.receptor.lst.stations[kid].last_stream_item[chat]
+            await until(lambda: runner.now_ms() > now + 450)
+            self.send(port, f)
+            await until(lambda: d.receptor.counters["unverified"]["expired"] == 1)
+            return until_ms, d.receptor.lst.dedup[(kid, 5, chat, 1)][1], heard, \
+                d.receptor.lst.stations[kid].last_stream_item[chat], d.intake.repeated
+        (until_ms, retain, heard, heard_after, repeated), code = self.run_with(scenario)
+        self.assertEqual(code, 0)
+        self.assertEqual(until_ms, [now + 400])                     # the item's local expiry (δ̂ = 0) ...
+        self.assertGreater(retain, now + 20_000)                    # ... not the dedup entry, kept to the cap
+        self.assertEqual((heard_after, repeated), (heard, 0))       # the late copy refreshed nothing
+
+    def test_a_copy_within_the_items_life_is_still_a_repeat(self):
+        """Control for the test above: inside its local expiry, a copy is still a benign repeat (§7.4)."""
+        now = runner.now_ms()
+        f = item(SK, 1, now=now - 30_000, expires_at=now + 30_000)
+        async def scenario(d, port):
+            c = await self.joined(d)
+            self.send(port, f)
+            await until(lambda: self.frames(c))
+            self.send(port, f, f)
+            await until(lambda: d.intake.repeated == 2)
+            await asyncio.sleep(0.1)
+            return len(self.frames(c)), d.receptor.counters["unverified"]["expired"]
+        (frames, expired), code = self.run_with(scenario)
+        self.assertEqual((frames, expired, code), (1, 0, 0))
+
+    def test_a_restart_still_refuses_a_captured_beacon_and_item(self):
+        """Control: the intake change keeps bc#191's restart rule. The receiver hears an honest beacon and stops.
+        Restarted, it is played a captured beacon at or below its kept mark, one above it, and an item, all an hour
+        old. The first is a duplicate, the second adds only a larger δ̂ sample, so the item is refused `expired`
+        (at main before #191, δ̂ became an hour and the item landed as fresh)."""
+        hour = 3_600_000
+        def bcn(bseq, wallclock):
+            return wire.encode_beacon(SK, wire.Beacon(epoch=5, bseq=bseq, wallclock=wallclock, next_beacon_ms=1000,
+                                                      profile="canticle-regulation/1", streams=(), b_station=16_000))
+        async def first(d, port):
+            await self.joined(d)
+            self.send(port, bcn(2, runner.now_ms()))
+            await until(lambda: d.receptor.counters["beacon"]["verified"] == 1)
+        async def second(d, port):
+            c = await self.joined(d)
+            old = runner.now_ms() - hour
+            self.send(port, bcn(1, old), bcn(3, old), item(SK, 1, now=old))
+            await until(lambda: d.receptor.counters["unverified"]["expired"] == 1)
+            return len(self.frames(c)), dict(d.receptor.counters["beacon"])
+        self.run_with(first)
+        (frames, beacons), code = self.run_with(second)
+        self.assertEqual((frames, code), (0, 0))
+        self.assertEqual((beacons["duplicate"], beacons["verified"]), (1, 1))
+
     def test_one_save_covers_a_batch_and_nothing_counts_before_it(self):
         """Group commit is still write-ahead: a batch whose save fails sends none of its records, its digests are
         never kept, and the run ends."""

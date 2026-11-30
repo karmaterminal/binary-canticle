@@ -334,8 +334,14 @@ class Receptor:
         timed when it arrived (§8.2, §8.6: its clock offset must not absorb the time it waited), the rest now: an item
         that expired while it waited is expired."""
         out: list = []
-        self._batch(lambda: out.extend(
-            self._hear(d, at if d[3:4] == _BEACON_KIND else now_ms) for d, at in datagrams))
+        def each():
+            for d, at in datagrams:
+                out.append(self._hear(d, at if d[3:4] == _BEACON_KIND else now_ms))
+                if self.lst._mark_due:
+                    # A beacon mark MARK_SAVE_BEACONS ahead of its saved value is saved before the next datagram, inside
+                    # the batch too (#175). Still write-ahead: nothing from the batch is sent before the last save.
+                    self._save_if_dirty()
+        self._batch(each)
         return out
 
     def _hear(self, datagram: bytes, now_ms: int) -> Heard:
@@ -367,7 +373,11 @@ class Receptor:
         row = self.lst.dedup.get(f.identity)
         if row is None or row[0] != hashlib.sha256(f.raw).digest() or f.identity in self.lst._restored:
             return Heard(True)         # refused at steps 3-4: a copy is judged again, and may be admitted then
-        return Heard(True, current and dedup == "first", True, row[1] - SKEW_MS, f.identity)
+        # A copy is a repeat until the frame's local expiry, not until its dedup entry lapses: an ITEM's entry is kept
+        # to its local expiry cap (bc#175), and a copy heard after the local expiry must be judged again, refused
+        # `expired` and not counted for presence. For a PLUCK the two are the same.
+        until = min(row[1] - SKEW_MS, wire.local_expiry_ms(f.body, st.offset_ms if st is not None else 0))
+        return Heard(True, current and dedup == "first", True, until, f.identity)
 
     def note_repeats(self) -> None:
         """Account for the copies the intake dropped before they were heard: each is a benign no-op (§7.4), counted
