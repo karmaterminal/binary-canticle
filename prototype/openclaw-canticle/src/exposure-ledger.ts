@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { type PayloadSource, sha256 } from "./exposure.ts";
 import { RUN, STATION_NAME, type Tuple, idemOf, isStationName, isStreamName } from "./records.ts";
-import { readJson, writeJsonAtomic } from "./store.ts";
+import { WriteOutcomeUnknown, readJson, writeJsonAtomic } from "./store.ts";
 
 /** The RFC-0002 §0.5 layer this row has a receipt for. A claim is durable_queued; S1 writes no other. */
 export type Layer = "durable_queued" | "host_returned" | "model_seen" | "prince_encountered";
@@ -99,7 +99,8 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const CLAIM_ID = /^canticle-claim:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export type ExposureLedgerOptions = {
-  /** Replaces the durable write, for tests: it must throw unless the value is on disk when it returns. */
+  /** Replaces the durable write, for tests: it must throw unless the value is on disk when it returns, and throw
+   * WriteOutcomeUnknown when the file may already hold the new value. */
   write?: (path: string, value: unknown) => void;
 };
 
@@ -320,12 +321,31 @@ export class ExposureLedger {
   private readonly binding: string;
   private readonly write: (path: string, value: unknown) => void;
   private data: LedgerFile;
+  /** Set when a write's outcome is unknown: memory may disagree with the disk. Only reload() clears it. */
+  private stopped = false;
 
   constructor(root: string, binding: string, options: ExposureLedgerOptions = {}) {
     this.path = join(root, "exposure-ledger.json");
     this.binding = binding;
     this.write = options.write ?? writeJsonAtomic;
     this.data = { v: 1, binding, rows: [], ended: [] };
+  }
+
+  /** False after a write whose outcome is unknown. Every mutation and read then refuses (ledger_not_durable) until
+   * reload() has re-read the file, so nothing is written over, or offered from, a state the disk may not hold. */
+  get durable(): boolean {
+    return !this.stopped;
+  }
+
+  private live(): void {
+    if (this.stopped) throw new Error("canticle exposure ledger_not_durable: a write's outcome is unknown; reload it from disk");
+  }
+
+  /** Reconcile with the disk after an unknown write: re-read the file, and only then take mutations again. If the
+   * file cannot be read, the instance stays stopped. */
+  reload(): void {
+    this.load();
+    this.stopped = false;
   }
 
   load(): void {
@@ -337,7 +357,10 @@ export class ExposureLedger {
       if (e instanceof SyntaxError) throw new Error("invalid canticle exposure ledger");
       throw e;
     }
-    if (raw === null) return;
+    if (raw === null) {
+      this.data = { v: 1, binding: this.binding, rows: [], ended: [] };
+      return;
+    }
     if (!isObj(raw) || raw.v !== 1 || raw.binding !== this.binding || !Array.isArray(raw.rows) || raw.rows.length > ROW_MAX ||
       !raw.rows.every(validRow) || !validEnded(raw.ended) || Object.keys(raw).length !== 4) {
       throw new Error("invalid canticle exposure ledger");
@@ -347,10 +370,15 @@ export class ExposureLedger {
 
   /** Replace the rows durably; on a failed write memory keeps what the disk has. */
   private commit(rows: ExposureRow[], ended = this.data.ended): void {
+    this.live();
     const next: LedgerFile = { v: 1, binding: this.binding, rows, ended };
     try {
       this.write(this.path, next);
     } catch (e) {
+      if (e instanceof WriteOutcomeUnknown) {
+        this.stopped = true;
+        throw new Error("canticle exposure ledger_not_durable: the write's outcome is unknown; reload it from disk", { cause: e });
+      }
       throw new Error("canticle exposure ledger write failed", { cause: e });
     }
     this.data = next;
@@ -359,6 +387,7 @@ export class ExposureLedger {
   /** Fence one result's items as pending. Resolves only once every row is on disk; a failed write rejects and keeps
    * nothing. The rows record the claim alone: no offer, model input or echo is implied. */
   async claim(r: ClaimRequest, now: number): Promise<{ claimId: string }> {
+    this.live();
     const refusal = isTime(now) ? claimRefusal(r) : "bad clock";
     if (refusal !== null) throw new Error(`canticle exposure claim refused: ${refusal}`);
     const sources = r.sources.map(projectSource);
@@ -405,6 +434,7 @@ export class ExposureLedger {
 
   /** Rows of exactly this incarnation (narrowed by any other key fields given). Copies: callers cannot edit them. */
   rowsFor(k: RowKey): ExposureRow[] {
+    this.live();
     return this.data.rows.filter((row) => matches(row, k)).map((row) => structuredClone(row));
   }
 
@@ -416,6 +446,7 @@ export class ExposureLedger {
   /** The host reset this exact generation. Its claimed rows become orphaned_incarnation: kept, never deleted, never
    * handed to a successor. Terminal rows are left as they are. */
   reset(k: Incarnation, now: number): void {
+    this.live();
     if (![k.sessionKey, k.sessionId, k.lifecycleRevision].every(isId) || !isTime(now)) throw new Error("canticle exposure reset names no exact generation");
     let changed = false;
     const rows = this.data.rows.map((row) => {
@@ -431,6 +462,7 @@ export class ExposureLedger {
    * capability with rows here is recorded as ended, and takes no new claim. One with none is not recorded: refusing
    * its claims is the host capability's own revalidation (S4). */
   endCapability(capId: string, now: number): void {
+    this.live();
     if (!isId(capId) || !isTime(now)) throw new Error("canticle exposure capability id is invalid");
     let changed = false;
     const rows = this.data.rows.map((row) => {

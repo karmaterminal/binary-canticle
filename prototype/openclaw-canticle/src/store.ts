@@ -7,9 +7,14 @@ import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, 
 import net from "node:net";
 import { dirname, join } from "node:path";
 
+/** Thrown by writeJsonAtomic once its rename has begun: the file may hold the new value or the old one. A caller
+ * keeping the value in memory can no longer trust that it matches the disk. */
+export class WriteOutcomeUnknown extends Error {}
+
 /** Replace ``path`` with ``value`` as JSON: write a temporary file, flush it, rename it over, flush the directory.
  * Every byte is written before the flush, or this throws before the rename and the old file stays as it was: a
- * write can return short (a full disk returns the partial count first), and a cut file must never replace it. */
+ * write can return short (a full disk returns the partial count first), and a cut file must never replace it. A
+ * failure from the rename on throws WriteOutcomeUnknown. */
 export function writeJsonAtomic(path: string, value: unknown): void {
   const tmp = `${path}.tmp`;
   const data = Buffer.from(`${JSON.stringify(value)}\n`, "utf8");
@@ -27,8 +32,12 @@ export function writeJsonAtomic(path: string, value: unknown): void {
   } finally {
     closeSync(fd);
   }
-  renameSync(tmp, path);
-  syncDir(dirname(path), true);
+  try {
+    renameSync(tmp, path);
+    syncDir(dirname(path), true);
+  } catch (e) {
+    throw new WriteOutcomeUnknown(`${path}: the write failed after its rename began; the file may hold either value`, { cause: e });
+  }
 }
 
 /** Errors that mean this filesystem or platform cannot fsync a directory at all, not that the flush failed. */
