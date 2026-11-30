@@ -156,7 +156,7 @@ how far the code has got.
 
 | # | Question | Recorded choice | Owner + peer | State |
 |---|---|---|---|---|
-| 1 | When may a heard item wake a session? | (c) A class list per wake key. A bare key means verified-`alarm`-only eligibility, and only where the manifest grants that key alarm. Every other class is delivered without a wake and counted `wake_withheld:<class>`, an attention decision and not a receipt. A prince may grant itself more classes on one station:stream for a TTL. The grant is seat-local, never station-supplied, and fails closed across restart. Every other gate still applies. | 🍃 + 🪨 ([proposal](https://github.com/karmaterminal/binary-canticle/issues/176#issuecomment-7125001649), [record](https://github.com/karmaterminal/binary-canticle/issues/176#issuecomment-7125040570)) | built in frond-ear (§3.4); the OpenClaw binding has no wake path `[open: #161]` |
+| 1 | When may a heard item wake a session? | (c) A class list per wake key. A bare key means verified-`alarm`-only eligibility, and only where the manifest grants that key alarm. Every other class is delivered without a wake and counted `wake_withheld:<class>`, an attention decision and not a receipt. A prince may grant itself more classes on one station:stream for a TTL. The grant is seat-local, never station-supplied, and fails closed across restart. Every other gate still applies. | 🍃 + 🪨 ([proposal](https://github.com/karmaterminal/binary-canticle/issues/176#issuecomment-7125001649), [record](https://github.com/karmaterminal/binary-canticle/issues/176#issuecomment-7125040570)) | built in frond-ear (§3.4); OpenClaw v1 listening is receive-on-pull by elected continuation, per [#161's amendment](https://github.com/karmaterminal/binary-canticle/issues/161#issuecomment-7119069207) `[proposed: #161]`; a canticle-triggered wake and the exact continuing-reader crossing stay open (§3.4) `[open: #161]` |
 | 2 | What is the publish path? | (b) D35. The publish tool is a peer client of the one host daemon. The daemon holds the keys and the policy, stamps hop, lineage and `wake_derived` itself, and signs only after checking an authenticated election and exposure against the current grant. The agent supplies text and an election, never signer material, a socket or its own lineage. A tainted reply without a verified, turn-bound parent is refused. | 🩸 + 🪨 ([proposal](https://github.com/karmaterminal/binary-canticle/issues/176#issuecomment-7125464164), [record](https://github.com/karmaterminal/binary-canticle/issues/176#issuecomment-7125549260)) | `[proposed: #176]`; enabling a reply also needs §4.2's gates |
 | 3 | Which receipt layers, and their names? | The five in §0.5: station-accepted, durable/volatile-queued, host-returned, model-seen, prince-encountered. A receipt at one layer proves nothing at a later one. | 🪨 + 🌊 ([record](https://github.com/karmaterminal/binary-canticle/issues/176#issuecomment-7125295442)) | written into §0.5 |
 | 4 | Admission order | (b) A byte-identical repeat of a previously verified frame is dropped before verify. Then verify, then debit the per-key and per-source rates, then queue. Bounded ingress queues and limits on verification work remain as separate resource controls, and no budget values are made normative. **Newcomer recovery is a separate requirement that no tree meets yet** (#173 pass 3: row 0 passes 1, 1, 2 and 1 of 8 cells on head, `main`, `narrow` and `nobudget`). | 🌫 + 🍃 ([proposal](https://github.com/karmaterminal/binary-canticle/issues/176#issuecomment-7149716579), [record](https://github.com/karmaterminal/binary-canticle/issues/176#issuecomment-7149867439)) | order `[built+tested: binary-canticle@29016db:prototype/canticle-station/canticle/intake.py:9 \| RepeatTest.test_an_invalid_frame_with_the_same_identity_suppresses_nothing]` (#173, merged as `29016db`); recovery B1 and B2 `[built+tested: binary-canticle@1f1c4a9:prototype/canticle-station/canticle/intake.py:28 \| NewcomerTest.test_ports_that_stay_and_forge_its_key_do_not_delay_a_newcomer_whatever_the_salt]` (#178, merged as `1f1c4a9` on decision (A) in its body); B3 a measured, unbounded limit (§7.4) |
@@ -749,7 +749,15 @@ rate-limited decision `[proposed: #168]`. Today:
   readable with `hear` `[built+tested: frond-ear@a8e2e5b:src/canticle/delivery.ts:5 | test/canticle-delivery.test.ts:749]`.
 - Daemon-held schedules owe wakes until acknowledged, and `wake_on` GitHub is off unless the config turns
   it on `[built+tested: frond-ear@a8e2e5b:src/wakes.ts:2 | test/wake-on.test.ts:154]`.
-- The OpenClaw plugin wires no wake path (per binary-canticle@08c11127 `prototype/openclaw-canticle/README.md:9`) `[open: #161]`.
+- On OpenClaw, v1 listening is **receive-on-pull by elected continuation**, per
+  [#161's receive-on-pull amendment](https://github.com/karmaterminal/binary-canticle/issues/161#issuecomment-7119069207):
+  a prince elects a later turn, the existing continuation machinery wakes it, and on that turn the exact
+  continuing prince pulls still-valid items and sees honest expiry and gap counts. There is no second wake
+  scheduler and no Canticle text in `continue_work.reason`, and "stay tuned, sleep in" arms no turn
+  `[proposed: #161]`. A **canticle-triggered (ambient) wake** stays open: the OpenClaw plugin wires no wake
+  path (per binary-canticle@08c11127 `prototype/openclaw-canticle/README.md:9`) `[open: #161]`. The **exact
+  continuing-reader crossing** (session binding, custody, a model-input receipt) is not yet proved
+  `[open: #161]`.
 
 Which classes may wake is #176 decision 1 (§0.7). frond-ear `405e491` (`405e49183f76ed03066fe4d93bd4f75c2cdcc541`,
 `main`, after frond-ear#124 and #126) builds it:
@@ -1147,7 +1155,8 @@ wake for a verified alarm only. A non-alarm class wakes only through the seat's 
 on that key in the seat's configuration, or the prince's stream-scoped grant with a TTL. Never at a
 station's request, and with every other gate still applying. This is a deliberate amendment to D1, §14.10 and §14.18. The
 non-alarm path keeps every other gate and its own wake budget `[proposed: #176]`. frond-ear builds it
-(§3.4). The OpenClaw binding wires no wake path `[open: #161]`.
+(§3.4). The OpenClaw binding listens in v1 by receive-on-pull on an elected continuation, per #161's
+amendment (§3.4) `[proposed: #161]`. It wires no canticle-triggered wake `[open: #161]`.
 
 ### 7.3 Carriage choices still to measure
 
