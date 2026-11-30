@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { type ClaimRequest, type ExposureRow, ExposureLedger, type Incarnation } from "../src/exposure-ledger.ts";
+import * as ledgerModule from "../src/exposure-ledger.ts";
 import { type PayloadSource, payloadSource, sha256 } from "../src/exposure.ts";
 import { type HeardFrame, heardFrameOf } from "../src/records.ts";
 import { renderFrame } from "../src/render.ts";
@@ -290,5 +291,85 @@ test("load refuses another binding's or a malformed ledger", async () => {
     file.rows[0]!.status = "heard";
     writeFileSync(ledgerFile(root), JSON.stringify(file));
     assert.throws(() => new ExposureLedger(root, BINDING).load(), /exposure ledger/);
+  } finally { removeDir(root); }
+});
+
+// 🪨's review of bc#212 at e46a9ca4: a source that passes the field checks but carries extra fields must never put those
+// bytes on disk. The strict check refuses it by name; the projection is the guarantee if a check were ever missed.
+const MARKER = "forged-marker-5f3a9c0e-not-a-hash";
+const HEX = "ab".repeat(32);
+function forgeries(s: PayloadSource): [string, PayloadSource][] {
+  const withExtra = (o: object, key: string): never => ({ ...o, [key]: MARKER }) as never;
+  return [
+    ["text", withExtra(s, "text")],
+    ["body", withExtra(s, "body")],
+    ["payload", withExtra(s, "payload")],
+    ["sourceBody.text", { ...s, sourceBody: withExtra(s.sourceBody!, "text") }],
+    ["receiver.payload", { ...s, receiver: withExtra(s.receiver, "payload") }],
+    ["times.body", { ...s, times: withExtra(s.times, "body") }],
+    ["flags.text", { ...s, flags: withExtra(s.flags, "text") }],
+    ["item.payload", { ...s, item: withExtra(s.item, "payload") }],
+    ["root.text", { ...s, root: withExtra({ key_id: KEY_CAEL, epoch: 1, stream_id: 1, seq: 1 }, "text") }],
+    ["bodyRef.payload", { ...s, bodyRef: withExtra({ url: "https://example.invalid/b", sha256: HEX, size: 1 }, "payload") }],
+  ];
+}
+
+function occurrences(haystack: Buffer, needle: string): number {
+  let n = 0;
+  for (let i = haystack.indexOf(needle); i !== -1; i = haystack.indexOf(needle, i + 1)) n += 1;
+  return n;
+}
+
+test("forged source: an added text/body/payload field, top-level or nested, is refused by name and nothing reaches disk", async () => {
+  const root = tempDir();
+  try {
+    const ledger = open(root);
+    const good = source(1);
+    await ledger.claim(request({ sources: [good.source] }), now);
+    const before = readFileSync(ledgerFile(root));
+    for (const [path, forged] of forgeries(good.source)) {
+      await assert.rejects(ledger.claim(request({ toolCallId: `forged-${path}`, sources: [forged] }), now), (e: Error) => {
+        assert.match(e.message, new RegExp(`unknown field ${path.replace(".", "\\.")}$`), `refusal does not name ${path}`);
+        assert.equal(e.message.includes(MARKER), false);
+        return true;
+      });
+    }
+    const bytes = readFileSync(ledgerFile(root));
+    assert.equal(occurrences(bytes, MARKER), 0, "forged payload bytes reached the ledger file");
+    assert.equal(occurrences(bytes, good.source.renderedSha256), 1, "positive control: the scan finds the real row's hash");
+    assert.deepEqual(bytes, before, "a refused claim rewrote the ledger");
+    assert.deepEqual(open(root).rowsFor(A).map((x) => x.tool_call_id), ["call-1"]);
+  } finally { removeDir(root); }
+});
+
+test("forged source: claim persists a field-by-field projection, never the caller's object", async () => {
+  const good = source(1).source;
+  const allowed = Object.keys(good).sort();
+  for (const [path, forged] of forgeries(good)) {
+    const projected = ledgerModule.projectSource(forged);
+    assert.equal(JSON.stringify(projected).includes(MARKER), false, `projection kept ${path}`);
+    assert.deepEqual(Object.keys(projected).sort(), allowed);
+    for (const k of ["item", "flags", "times", "sourceBody", "receiver"] as const) assert.notEqual(projected[k], forged[k]);
+  }
+  assert.deepEqual(ledgerModule.projectSource(good), good, "projection drops a known field");
+  // Through claim: editing the caller's object afterwards cannot reach the stored row.
+  const root = tempDir();
+  try {
+    const ledger = open(root);
+    const mine = structuredClone(good);
+    await ledger.claim(request({ sources: [mine] }), now);
+    (mine.receiver as Record<string, unknown>).payload = MARKER;
+    assert.equal(JSON.stringify(ledger.rowsFor(A)).includes(MARKER), false);
+  } finally { removeDir(root); }
+});
+
+test("forged source: load refuses a ledger whose stored source carries an extra field", async () => {
+  const root = tempDir();
+  try {
+    await open(root).claim(request({}, [1]), now);
+    const file = JSON.parse(readFileSync(ledgerFile(root), "utf8")) as { rows: { source: { sourceBody: Record<string, unknown> } }[] };
+    file.rows[0]!.source.sourceBody.text = MARKER;
+    writeFileSync(ledgerFile(root), JSON.stringify(file));
+    assert.throws(() => new ExposureLedger(root, BINDING).load(), (e: Error) => /exposure ledger/.test(e.message) && !e.message.includes(MARKER));
   } finally { removeDir(root); }
 });
