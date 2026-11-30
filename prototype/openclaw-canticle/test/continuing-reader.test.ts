@@ -604,3 +604,59 @@ test("config: continuingReader needs one exact subscription, no publish, no ambi
   assert.equal(cr.additionalProperties, false);
   assert.deepEqual(cr.required, ["sessionKey"]);
 });
+
+// ------------------------------------------------------------------ the re-claim path (🌿's B1 on #214)
+
+/** Sets up the re-claim: SHORT expires at the second revalidate, so the first claim is superseded and LONG is claimed
+ * again (ledger write 3). `during` runs inside that re-claim's write, after it lands. */
+async function reclaim(env: Env, over: Obj, during: () => void, hooks: Hooks = {}): Promise<{ r: ToolResult; calls: string[] }> {
+  await heard(env, surface(env, 1, "RC-SHORT", 5_000));
+  await heard(env, surface(env, 2, "RC-LONG"));
+  env.writes.onWrite = (n) => { if (n === 3) during(); };
+  const { cap, calls } = fake(over, {
+    ...hooks,
+    revalidate: async (n) => {
+      if (n === 2) env.clock.advance(6_000);
+      await hooks.revalidate?.(n);
+    },
+  });
+  const r = await listen(env, ctxOf(cap));
+  assert.equal(env.writes.n >= 3, true, "the re-claim happened");
+  return { r, calls };
+}
+
+test("re-claim (B1 P1): the capability expires during the re-claim → refused, nothing released", async () => {
+  const env = await setup();
+  try {
+    const { r } = await reclaim(env, { expiresAt: T0 + 7_000 }, () => env.clock.advance(1_500));
+    refusedAs(r, "capability_not_current");
+    noPayload(r, "RC-LONG", "RC-SHORT");
+  } finally { await env.close(); }
+});
+
+test("re-claim (B1 P2): the capability is revoked during the re-claim → refused, nothing released", async () => {
+  const env = await setup();
+  try {
+    let revoked = false;
+    const { r, calls } = await reclaim(env, {}, () => { revoked = true; }, {
+      revalidate: () => { if (revoked) throw new Error("revoked"); },
+    });
+    refusedAs(r, "capability_not_current");
+    noPayload(r, "RC-LONG", "RC-SHORT");
+    assert.equal(calls.filter((c) => c === "revalidate").length, 3, "the re-claim is revalidated like the first claim");
+  } finally { await env.close(); }
+});
+
+test("re-claim (B1 P3): the binding stops during the re-claim → refused, nothing released", async () => {
+  const env = await setup();
+  let stopping: Promise<void> | null = null;
+  try {
+    const { r } = await reclaim(env, {}, () => { stopping = env.binding.stop(); });
+    assert.equal(r.details.ok, false, JSON.stringify(r.details));
+    refusedAs(r, "not_running");
+    noPayload(r, "RC-LONG", "RC-SHORT");
+  } finally {
+    await stopping;
+    await env.close();
+  }
+});
