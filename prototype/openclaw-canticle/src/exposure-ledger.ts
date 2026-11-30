@@ -323,6 +323,11 @@ export class ExposureLedger {
   private data: LedgerFile;
   /** Set when a write's outcome is unknown: memory may disagree with the disk. Only reload() clears it. */
   private stopped = false;
+  /** Claims this instance committed and resolved to their caller. In memory only, never persisted: a row read back
+   * from disk (after reload() or a restart) belongs to a claim no caller here holds a result for. That includes a
+   * claim whose write landed although it was rejected as of unknown outcome. Such a row is never releasable, and it
+   * closes abandoned_unoffered when its capability dies. */
+  private readonly acknowledged = new Set<string>();
 
   constructor(root: string, binding: string, options: ExposureLedgerOptions = {}) {
     this.path = join(root, "exposure-ledger.json");
@@ -429,7 +434,18 @@ export class ExposureLedger {
       layer: "durable_queued",
     }));
     this.commit([...this.data.rows, ...rows]);
+    this.acknowledged.add(claimId);
     return { claimId };
+  }
+
+  /** Throws unless `claimId`'s payload may be released now: the ledger is durable, this instance committed the claim
+   * and resolved it to its caller, and every row of it is still claimed. A consumer calls this immediately before it
+   * returns payload (S2), and before it records an offer for the claim (S5). */
+  assertReleasable(claimId: string): void {
+    this.live();
+    if (!this.acknowledged.has(claimId)) throw new Error("canticle exposure claim_not_acknowledged: this instance holds no result for that claim");
+    const rows = this.data.rows.filter((row) => row.claim_id === claimId);
+    if (rows.length === 0 || rows.some((row) => row.status !== "claimed")) throw new Error("canticle exposure claim_closed: the claim is no longer open");
   }
 
   /** Rows of exactly this incarnation (narrowed by any other key fields given). Copies: callers cannot edit them. */
