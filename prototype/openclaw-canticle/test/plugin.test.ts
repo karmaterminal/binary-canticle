@@ -444,7 +444,9 @@ const FULL = {
 test("the manifest schema accepts every key the plugin reads, and nothing it does not", () => {
   const schema = manifest.configSchema as Obj;
   assert.deepEqual(schemaErrors(schema, FULL), []);
-  assert.deepEqual(valueKeys(FULL).sort(), schemaKeys(schema).sort());
+  // listen.continuingReader needs publish off, so FULL (which publishes) cannot set it; continuing-reader.test.ts
+  // checks that it parses and that the schema takes it.
+  assert.deepEqual([...valueKeys(FULL), "listen.continuingReader", "listen.continuingReader.sessionKey"].sort(), schemaKeys(schema).sort());
   const parsed = parseConfig(FULL);
   assert.equal(parsed.publish.enabled, true);
   assert.equal(parsed.journal.maxAgeMs, 24 * 3_600_000);

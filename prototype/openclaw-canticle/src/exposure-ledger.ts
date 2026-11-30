@@ -9,7 +9,7 @@
 // that threw ledger_not_durable may not be on disk: reload() does not replay it, so re-issue it after reload(). Until
 // then its rows read back as claimed (nothing from before the stop is releasable), and a new claim under that
 // capability is accepted here: refusing it is the host capability's revalidation (S4).
-// Nothing calls this yet: S2 wires it to canticle_listen.
+// S2 wires it to canticle_listen's continuing-reader mode (binding.ts listenContinuing).
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { type PayloadSource, sha256 } from "./exposure.ts";
@@ -23,9 +23,12 @@ const LAYERS: readonly string[] = ["durable_queued", "host_returned", "model_see
 /** `claimed`: fenced durably, nothing later known yet. `orphaned_incarnation`: the reader generation was reset while
  * the row was open; what reached it stays unknown, so the row stays pending and is kept, but no successor ever sees
  * it. `abandoned_unoffered`: the capability died with no offer recorded; terminal, so it is never offered, replayed
- * or counted toward heard, and unoffered claims cannot pile up. */
-export type RowStatus = "claimed" | "orphaned_incarnation" | "abandoned_unoffered";
-const STATUSES: readonly string[] = ["claimed", "orphaned_incarnation", "abandoned_unoffered"];
+ * or counted toward heard, and unoffered claims cannot pile up. `superseded`: the consumer replaced the claim
+ * before releasing anything (an item stopped being releasable between selection and release, S2); terminal and never
+ * offered, like abandoned_unoffered. Both terminal unoffered states keep their closing time in `abandoned_at`. */
+export type RowStatus = "claimed" | "orphaned_incarnation" | "abandoned_unoffered" | "superseded";
+const STATUSES: readonly string[] = ["claimed", "orphaned_incarnation", "abandoned_unoffered", "superseded"];
+const closedUnoffered = (status: unknown): boolean => status === "abandoned_unoffered" || status === "superseded";
 
 /** One exact reader generation: the host session key, session id and lifecycle revision. */
 export type Incarnation = { sessionKey: string; sessionId: string; lifecycleRevision: string };
@@ -283,6 +286,7 @@ function consistent(r: ExposureRow): boolean {
     (r.echo_boundary_known === 1 ? r.echoed_at !== null : r.echo_boundary === null);
   const status = r.status === "claimed" ? r.orphaned_at === null && r.abandoned_at === null
     : r.status === "orphaned_incarnation" ? r.orphaned_at !== null && r.abandoned_at === null
+    : r.status === "superseded" ? r.orphaned_at === null && r.abandoned_at !== null && r.offered_at === null
     : r.abandoned_at !== null && r.offered_at === null;
   return CLAIM_ID.test(r.claim_id) && r.result_bytes >= 0 && seen && offer && echo && status && r.layer === layerOf(r);
 }
@@ -294,7 +298,7 @@ function validRow(r: unknown): r is ExposureRow {
     typeof r.result_sha256 === "string" && HEX64.test(r.result_sha256) && isTime(r.result_bytes) &&
     typeof r.status === "string" && STATUSES.includes(r.status) &&
     orNull(r.orphaned_at, isTime) && orNull(r.abandoned_at, isTime) &&
-    (r.status === "abandoned_unoffered") === (r.abandoned_at !== null) &&
+    closedUnoffered(r.status) === (r.abandoned_at !== null) &&
     (r.status !== "orphaned_incarnation" || r.orphaned_at !== null) &&
     isTime(r.claimed_at) &&
     orNull(r.offered_at, isTime) && orNull(r.offer_boundary, isText) && isFlag(r.offer_boundary_known) &&
@@ -453,6 +457,20 @@ export class ExposureLedger {
     if (!this.acknowledged.has(claimId)) throw new Error("canticle exposure claim_not_acknowledged: this instance holds no result for that claim");
     const rows = this.data.rows.filter((row) => row.claim_id === claimId);
     if (rows.length === 0 || rows.some((row) => row.status !== "claimed")) throw new Error("canticle exposure claim_closed: the claim is no longer open");
+  }
+
+  /** The consumer replaces `claimId` before releasing anything: each of its rows still claimed and unoffered closes
+   * as superseded, terminally. It never becomes releasable or offered again; a reduced result is a new claim. */
+  supersede(claimId: string, now: number): void {
+    this.live();
+    if (!CLAIM_ID.test(claimId) || !isTime(now)) throw new Error("canticle exposure supersede names no claim");
+    let changed = false;
+    const rows = this.data.rows.map((row) => {
+      if (row.claim_id !== claimId || row.status !== "claimed" || row.offered_at !== null) return row;
+      changed = true;
+      return { ...row, status: "superseded" as const, abandoned_at: now };
+    });
+    if (changed) this.commit(rows);
   }
 
   /** Rows of exactly this incarnation (narrowed by any other key fields given). Copies: callers cannot edit them. */

@@ -12,8 +12,10 @@ export const PUBLISH_TOOLS = ["canticle_sing", "canticle_hush", "canticle_outbox
 export const TOOL_NAMES = [...READ_TOOLS, ...PUBLISH_TOOLS] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
-/** What a tool factory receives from OpenClaw (the fields this plugin reads). */
-export type ToolContext = { sessionKey?: string; sessionId?: string; agentId?: string };
+/** What a tool factory receives from OpenClaw (the fields this plugin reads). `continuingReader` is the host-minted
+ * canticle.continuing-reader/1 capability for one elected work-wake run (bc#161; minted by the host in S4, consumed
+ * by canticle_listen only, read as unknown until src/continuing-reader.ts has checked it). */
+export type ToolContext = { sessionKey?: string; sessionId?: string; agentId?: string; lifecycleRevision?: string; continuingReader?: unknown };
 
 export type Tool = {
   name: ToolName;
@@ -184,7 +186,7 @@ export function createTool(
     description: def.description,
     parameters: def.parameters,
     ...(def.network === true ? { resultContentSource: "network" as const } : {}),
-    async execute(_toolCallId, params) {
+    async execute(toolCallId, params) {
       const { binding, failure } = get();
       if (name === "canticle_discover") {
         const discover = get().discovery;
@@ -207,6 +209,14 @@ export function createTool(
       let r: Result;
       switch (name) {
         case "canticle_listen":
+          if (ctx.continuingReader !== undefined) {
+            // bc#161 S2: the host's capability is the authority here, in place of the payloadSessions grant and the
+            // local-route proof. Without it, the read below is today's, unchanged (#145/#154).
+            r = await binding.listenContinuing(caller, p, {
+              capability: ctx.continuingReader, lifecycleRevision: named(ctx.lifecycleRevision), agentId: named(ctx.agentId), toolCallId,
+            });
+            break;
+          }
           await binding.provePayloadRoute(caller);
           await binding.proveLocalRoute(caller);
           r = binding.listen(caller, p);
