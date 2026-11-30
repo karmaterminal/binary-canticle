@@ -166,19 +166,26 @@ context as `continuingReader`. `src/continuing-reader.ts` holds its type and the
 - **Consume.** A malformed capability is refused (`capability_invalid`) with no fallback. Its descriptor must name
   this caller's session key, session id, lifecycle revision and agent (`capability_mismatch`), and this binding's
   reader; one `capId` is never accepted for another generation (`capability_reused`). `revalidate()` is awaited
-  and the capability must not have expired (`capability_not_current`). Its ceiling (a `station:stream` list, hashed
-  as `sha256(JSON.stringify(list))`) must sit inside the reader's subscription tune (`ceiling_too_wide`).
+  and the capability must not have expired (`capability_not_current`). Its ceiling (a `station:stream` list) must sit
+  inside the reader's subscription tune (`ceiling_too_wide`). The capability and every level of its descriptor must
+  be frozen data properties: a getter is refused.
+- **The S4 contract.** The context field is `continuingReader`; absent means the key is missing or `undefined`
+  (`null` is a malformed capability). The ceiling hash is `sha256(JSON.stringify(ceiling.tune))` over exactly the
+  array sent, in its order, with no sorting: `["cael:chatter","*:alerts.*"]` hashes to
+  `45001f72670b960dadc5e8439c73ba92afad573b1b70aa124436a02b5dac3c43`.
 - **Select.** `what: "new"`, `view: "items"` only, from the reader's own checkpoint for that generation. Only items
   on air now are candidates. Expired, withdrawn, carried and gap items are metadata, counted in `details.counts`
-  (`expired_before_pull`, `withdrawn`, `carried`, `gap`).
+  (`expired_before_pull`, `withdrawn`, `carried`, `gap`). Pulls run one at a time per binding.
 - **Fence.** Every candidate is claimed in the exposure ledger (`exposure-ledger.json`, S1) before any byte can
   return; a claim the ledger refuses releases nothing (`exposure_unavailable`).
-- **Release.** `revalidate()` is awaited again, and every item is checked on air again. One that stopped being
-  releasable is withheld and counted (`expired_at_release`, `withdrawn_at_release`, `carried_at_release`); the
-  claim is marked `superseded`, never offered, and the reduced result is claimed once more. A second change
-  withholds everything. Then the ledger's `assertReleasable` (`ledger_not_durable`, `claim_not_acknowledged`,
+- **Release, after every claim.** `revalidate()` is awaited again, the binding must still be running, the
+  capability unexpired, and every item on air again. One that stopped being releasable is withheld and counted
+  (`expired_at_release`, `withdrawn_at_release`, `carried_at_release`, `gap_at_release`); the claim is marked
+  `superseded`, never offered, and the reduced result is claimed once more, then checked again in full. A change
+  after that withholds everything, and the checkpoint stays put so the next pull reads those items again. Only a pass
+  with no change goes on: the ledger's `assertReleasable` (`ledger_not_durable`, `claim_not_acknowledged`,
   `claim_closed`) and the capability's `assertCurrent()` run synchronously, immediately before the return. A
-  refusal after the claim releases nothing; the claim stays unoffered until the capability's death closes it.
+  refusal after a claim releases nothing; the claim stays unoffered until the capability's death closes it.
 - **What it is not.** A tool return is not an offer, model input or encounter: those are S5's host settlement and
   S3's `canticle_ack`. There is no wake, no push and no second scheduler.
 
