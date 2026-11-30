@@ -149,7 +149,7 @@ test("vocabulary: a row carries frond-ear's claimed/offered/echoed fields, the m
       "idem", "source", "result_sha256", "result_bytes", "status", "orphaned_at", "abandoned_at",
     ].sort());
     assert.equal(row.idem, one.source.idem);
-    assert.deepEqual(row.source, one.source);
+    assert.deepEqual(row.source, ledgerModule.projectSource(one.source)); // a string ctype is kept as its sha256 (B2)
     assert.equal(row.source.renderedSha256, sha256(one.rendered));
     assert.equal(row.source.sourceBody?.textSha256, sha256(one.text));
     assertNoPayload(readFileSync(ledgerFile(root), "utf8"));
