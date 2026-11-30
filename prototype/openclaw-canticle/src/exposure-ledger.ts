@@ -1,0 +1,499 @@
+// The continuing reader's own pending/ack exposure ledger (bc#161 Option A, slice S1), under the binding's state root
+// beside the OC-0 slot ledger. A claim is RFC-0002 §0.5's durable-queued layer for one exact reader generation: its
+// rows are on disk before the claim resolves, so before any payload byte can be returned. It never synthesizes a later
+// layer. Offered and seen are host settlement (S5), echoed is a later model action's ack (S3, token-only), and nothing
+// here writes them. Field names follow frond-ear's custody columns (claimed/offered/echoed, boundaries with `*_known`
+// flags) so the two seats' receipts compare row for row; frond-ear has no model-seen column, so `seen_*` is new.
+// Rows keep hashes and provenance only, never payload bytes: a source is checked strictly, then stored as a projection.
+// A write whose outcome is unknown stops the instance (ledger_not_durable) until reload(). A reset() or endCapability()
+// that threw ledger_not_durable may not be on disk: reload() does not replay it, so re-issue it after reload(). Until
+// then its rows read back as claimed (nothing from before the stop is releasable), and a new claim under that
+// capability is accepted here: refusing it is the host capability's revalidation (S4).
+// Nothing calls this yet: S2 wires it to canticle_listen.
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import { type PayloadSource, sha256 } from "./exposure.ts";
+import { RUN, STATION_NAME, type Tuple, idemOf, isStationName, isStreamName } from "./records.ts";
+import { WriteOutcomeUnknown, readJson, writeJsonAtomic } from "./store.ts";
+
+/** The RFC-0002 §0.5 layer this row has a receipt for. A claim is durable_queued; S1 writes no other. */
+export type Layer = "durable_queued" | "host_returned" | "model_seen" | "prince_encountered";
+const LAYERS: readonly string[] = ["durable_queued", "host_returned", "model_seen", "prince_encountered"];
+
+/** `claimed`: fenced durably, nothing later known yet. `orphaned_incarnation`: the reader generation was reset while
+ * the row was open; what reached it stays unknown, so the row stays pending and is kept, but no successor ever sees
+ * it. `abandoned_unoffered`: the capability died with no offer recorded; terminal, so it is never offered, replayed
+ * or counted toward heard, and unoffered claims cannot pile up. */
+export type RowStatus = "claimed" | "orphaned_incarnation" | "abandoned_unoffered";
+const STATUSES: readonly string[] = ["claimed", "orphaned_incarnation", "abandoned_unoffered"];
+
+/** One exact reader generation: the host session key, session id and lifecycle revision. */
+export type Incarnation = { sessionKey: string; sessionId: string; lifecycleRevision: string };
+
+/** A lookup: the exact incarnation, narrowed by any other key fields given. */
+export type RowKey = Incarnation & { capId?: string; runId?: string; toolCallId?: string; receiverRun?: string };
+
+/** What a consumer fences before it returns payload: the capability descriptor's ids, the tool call, the exact
+ * result text's hash, and each item's provenance (each item's receiver run comes from its source). */
+export type ClaimRequest = Incarnation & {
+  capId: string;
+  runId: string;
+  toolCallId: string;
+  resultSha256: string;
+  resultBytes: number;
+  sources: readonly PayloadSource[];
+};
+
+/** What a row keeps of a PayloadSource. render.ts shows two station-chosen strings inside the payload fence: a body
+ * reference's URL and a binary body's string ctype. Both are kept only as sha256, so no fenced text reaches the
+ * ledger. A ctype the daemon gives as its registry number is a number, so it stays. */
+export type StoredSource = Omit<PayloadSource, "sourceBody" | "bodyRef"> & {
+  sourceBody: { ctype: number | null; ctypeSha256: string | null; size: number; sha256: string; textSha256: string | null } | null;
+  bodyRef: { urlSha256: string; sha256: string; size: number } | null;
+};
+
+/** One item of one claimed result. */
+export type ExposureRow = {
+  claim_id: string;
+  session_key: string;
+  session_id: string;
+  lifecycle_revision: string;
+  cap_id: string;
+  run_id: string;
+  tool_call_id: string;
+  receiver_run: string;
+  idem: string;
+  source: StoredSource;
+  result_sha256: string;
+  result_bytes: number;
+  status: RowStatus;
+  orphaned_at: number | null;
+  abandoned_at: number | null;
+  claimed_at: number;
+  offered_at: number | null;
+  offer_boundary: string | null;
+  offer_boundary_known: 0 | 1;
+  seen_at: number | null;
+  seen_known: 0 | 1;
+  model_input_sha256: string | null;
+  echoed_at: number | null;
+  echo_kind: string | null;
+  echo_boundary: string | null;
+  echo_boundary_known: 0 | 1;
+  layer: Layer;
+};
+
+const ROW_FIELDS = [
+  "claim_id", "session_key", "session_id", "lifecycle_revision", "cap_id", "run_id", "tool_call_id", "receiver_run",
+  "idem", "source", "result_sha256", "result_bytes", "status", "orphaned_at", "abandoned_at", "claimed_at",
+  "offered_at", "offer_boundary", "offer_boundary_known", "seen_at", "seen_known", "model_input_sha256",
+  "echoed_at", "echo_kind", "echo_boundary", "echo_boundary_known", "layer",
+].sort();
+
+/** `ended`: the capabilities whose death this ledger recorded, as [capId, endedAt]. Only a capability with rows here
+ * is recorded, so there are never more than rows. */
+type LedgerFile = { v: 1; binding: string; rows: ExposureRow[]; ended: [string, number][] };
+
+export const ROW_MAX = 8192;
+const ID_MAX = 512;
+/** Station strings kept by value (principal, state key) are never rendered inside the fence. This bound is above any
+ * datagram, so it never refuses a frame the daemon delivered; it only stops a caller passing unbounded text. */
+const FIELD_MAX = 65536;
+const HEX64 = /^[0-9a-f]{64}$/;
+const CLAIM_ID = /^canticle-claim:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export type ExposureLedgerOptions = {
+  /** Replaces the durable write, for tests: it must throw unless the value is on disk when it returns, and throw
+   * WriteOutcomeUnknown when the file may already hold the new value. */
+  write?: (path: string, value: unknown) => void;
+};
+
+const isId = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= ID_MAX;
+const isTime = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v);
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const orNull = (v: unknown, ok: (x: unknown) => boolean): boolean => v === null || ok(v);
+const isFlag = (v: unknown): boolean => v === 0 || v === 1;
+const isText = (v: unknown): boolean => typeof v === "string" && v.length <= ID_MAX;
+const isField = (v: unknown): boolean => typeof v === "string" && v.length <= FIELD_MAX;
+
+const isHex64 = (v: unknown): boolean => typeof v === "string" && HEX64.test(v);
+const isBool = (v: unknown): boolean => typeof v === "boolean";
+const isToken = (v: unknown): boolean => typeof v === "string" && STATION_NAME.test(v);
+
+// A source's exact shape. Every object level names its fields; any other key, at any depth, is refused by its path,
+// so a source carrying payload text is loud rather than stored. A refusal names keys, never values.
+type Check = (v: unknown, path: string) => string | null;
+const at = (path: string, key: string): string => {
+  const name = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(key) ? key : "<unprintable>";
+  return path ? `${path}.${name}` : name;
+};
+const leaf = (ok: (v: unknown) => boolean): Check => (v, path) => (ok(v) ? null : `bad field ${path}`);
+const nullable = (check: Check): Check => (v, path) => (v === null ? null : check(v, path));
+function shape(fields: Record<string, Check>): Check {
+  return (v, path) => {
+    if (!isObj(v)) return `bad field ${path || "source"}`;
+    for (const key of Object.keys(v)) if (!Object.hasOwn(fields, key)) return `unknown field ${at(path, key)}`;
+    for (const [key, check] of Object.entries(fields)) {
+      if (!Object.hasOwn(v, key)) return `missing field ${at(path, key)}`;
+      const reason = check(v[key], at(path, key));
+      if (reason !== null) return reason;
+    }
+    return null;
+  };
+}
+const TUPLE = shape({
+  key_id: leaf((v) => typeof v === "string" && /^[0-9a-f]{16}$/.test(v)),
+  epoch: leaf(isTime),
+  stream_id: leaf(isTime),
+  seq: leaf((v) => isTime(v) || (typeof v === "string" && /^\d{1,20}$/.test(v))),
+});
+const COMMON = {
+  item: TUPLE,
+  idem: leaf(isId),
+  root: nullable(TUPLE),
+  hop: leaf(isTime),
+  class: leaf(isToken),
+  scope: nullable(leaf(isToken)),
+  lens: nullable(leaf((v) => isTime(v) && v >= 0 && v <= 65535)),
+  station: leaf(isStationName),
+  principal: nullable(leaf(isField)),
+  stream: leaf(isStreamName),
+  stateKey: nullable(leaf(isField)),
+  flags: shape({ refresh: leaf(isBool), wake_derived: nullable(leaf(isBool)), exercise: leaf(isBool) }),
+  times: shape({
+    issued_at: leaf(isTime), expires_at: leaf(isTime), received_at: nullable(leaf(isTime)),
+    heard_at: leaf(isTime), offset_ms: leaf(isTime), local_expiry_at: leaf(isTime),
+  }),
+  renderedSha256: leaf(isHex64),
+  renderedBytes: leaf(isTime),
+  receiver: shape({
+    run: leaf((v) => typeof v === "string" && RUN.test(v)),
+    source: leaf((v) => v === "live" || v === "snapshot"),
+    journalSequence: nullable(leaf(isTime)),
+    recordSequence: nullable(leaf(isTime)),
+  }),
+};
+const isRegistryCtype = (v: unknown): boolean => isTime(v) && v >= 0 && v <= 0xffff;
+/** A PayloadSource as a caller passes it. */
+const SOURCE = shape({
+  ...COMMON,
+  sourceBody: nullable(shape({
+    ctype: leaf((v) => isField(v) || isRegistryCtype(v)),
+    size: leaf(isTime), sha256: leaf(isHex64), textSha256: nullable(leaf(isHex64)),
+  })),
+  bodyRef: nullable(shape({ url: leaf(isField), sha256: leaf(isHex64), size: leaf(isTime) })),
+});
+/** A StoredSource as a row keeps it: no URL, and a string ctype only as its hash. */
+const STORED = shape({
+  ...COMMON,
+  sourceBody: nullable(shape({
+    ctype: nullable(leaf(isRegistryCtype)), ctypeSha256: nullable(leaf(isHex64)),
+    size: leaf(isTime), sha256: leaf(isHex64), textSha256: nullable(leaf(isHex64)),
+  })),
+  bodyRef: nullable(shape({ urlSha256: leaf(isHex64), sha256: leaf(isHex64), size: leaf(isTime) })),
+});
+
+const idemRefusal = ({ item, idem }: { item: Tuple; idem: string }): string | null =>
+  idem === idemOf(item.key_id, item.epoch, item.stream_id, item.seq) ? null : "bad field idem";
+
+/** Why `s` is not exactly a PayloadSource, or null when it is. */
+export function sourceRefusal(s: unknown): string | null {
+  return SOURCE(s, "") ?? idemRefusal(s as PayloadSource);
+}
+
+/** Why `s` is not exactly a StoredSource, or null when it is. */
+export function storedRefusal(s: unknown): string | null {
+  const reason = STORED(s, "") ?? idemRefusal(s as StoredSource);
+  if (reason !== null) return reason;
+  const b = (s as StoredSource).sourceBody;
+  return b === null || (b.ctype === null) !== (b.ctypeSha256 === null) ? null : "bad field sourceBody.ctype";
+}
+
+const tuple = (t: Tuple): Tuple => ({ key_id: t.key_id, epoch: t.epoch, stream_id: t.stream_id, seq: t.seq });
+
+/** A fresh StoredSource built field by field from the allowlist. What a row stores is this, never the caller's
+ * object, so no field outside the list can reach the ledger whatever the caller passed, and fenced text (a URL, a
+ * string ctype) reaches it only as sha256. */
+export function projectSource(s: PayloadSource): StoredSource {
+  const b = s.sourceBody, ref = s.bodyRef;
+  return {
+    item: tuple(s.item),
+    idem: s.idem,
+    root: s.root === null ? null : tuple(s.root),
+    hop: s.hop,
+    class: s.class,
+    scope: s.scope,
+    lens: s.lens,
+    station: s.station,
+    principal: s.principal,
+    stream: s.stream,
+    stateKey: s.stateKey,
+    flags: { refresh: s.flags.refresh, wake_derived: s.flags.wake_derived, exercise: s.flags.exercise },
+    times: {
+      issued_at: s.times.issued_at, expires_at: s.times.expires_at, received_at: s.times.received_at,
+      heard_at: s.times.heard_at, offset_ms: s.times.offset_ms, local_expiry_at: s.times.local_expiry_at,
+    },
+    sourceBody: b === null ? null : {
+      ctype: typeof b.ctype === "number" ? b.ctype : null,
+      ctypeSha256: typeof b.ctype === "string" ? sha256(b.ctype) : null,
+      size: b.size, sha256: b.sha256, textSha256: b.textSha256,
+    },
+    bodyRef: ref === null ? null : { urlSha256: sha256(ref.url), sha256: ref.sha256, size: ref.size },
+    renderedSha256: s.renderedSha256,
+    renderedBytes: s.renderedBytes,
+    receiver: {
+      run: s.receiver.run, source: s.receiver.source,
+      journalSequence: s.receiver.journalSequence, recordSequence: s.receiver.recordSequence,
+    },
+  };
+}
+
+/** Why a claim is refused, or null. Each source is checked strictly as passed, then again as projected. */
+function claimRefusal(r: ClaimRequest): string | null {
+  if (!isObj(r) || ![r.sessionKey, r.sessionId, r.lifecycleRevision, r.capId, r.runId, r.toolCallId].every(isId)) {
+    return "not bound to a full reader generation";
+  }
+  if (!isHex64(r.resultSha256) || !isTime(r.resultBytes) || r.resultBytes < 0) return "bad result hash";
+  if (!Array.isArray(r.sources) || r.sources.length === 0) return "no sources";
+  if (r.sources.length > ROW_MAX) return "too many sources";
+  for (const s of r.sources) {
+    const reason = sourceRefusal(s);
+    if (reason !== null) return reason;
+  }
+  return new Set(r.sources.map((s) => s.idem)).size === r.sources.length ? null : "duplicate item";
+}
+
+/** The highest RFC-0002 §0.5 layer a row's evidence backs. An echo is token-only (🪨, #176 decision 3); it says
+ * nothing about model-seen, which stays as its own fields say. */
+export function layerOf(r: Pick<ExposureRow, "offered_at" | "seen_known" | "echoed_at">): Layer {
+  if (r.echoed_at !== null) return "prince_encountered";
+  if (r.seen_known === 1) return "model_seen";
+  return r.offered_at !== null ? "host_returned" : "durable_queued";
+}
+
+/** A row's fields agree with each other: its layer is what its evidence backs, each `*_known` flag and kind has the
+ * receipt it names, and its status times fit its status. Types are checked first by validRow. */
+function consistent(r: ExposureRow): boolean {
+  const seen = r.seen_known === 1
+    ? r.seen_at !== null && r.model_input_sha256 !== null
+    : r.seen_at === null && r.model_input_sha256 === null;
+  // A known boundary may be null (frond-ear's "known: none read yet"); an unknown one carries no value.
+  const offer = r.offer_boundary_known === 1 ? r.offered_at !== null : r.offer_boundary === null;
+  const echo = (r.echoed_at === null) === (r.echo_kind === null) && (r.echo_kind === null || r.echo_kind === "canticle_ack") &&
+    (r.echo_boundary_known === 1 ? r.echoed_at !== null : r.echo_boundary === null);
+  const status = r.status === "claimed" ? r.orphaned_at === null && r.abandoned_at === null
+    : r.status === "orphaned_incarnation" ? r.orphaned_at !== null && r.abandoned_at === null
+    : r.abandoned_at !== null && r.offered_at === null;
+  return CLAIM_ID.test(r.claim_id) && r.result_bytes >= 0 && seen && offer && echo && status && r.layer === layerOf(r);
+}
+
+function validRow(r: unknown): r is ExposureRow {
+  if (!isObj(r) || Object.keys(r).sort().join("\0") !== ROW_FIELDS.join("\0")) return false;
+  const typed = [r.claim_id, r.session_key, r.session_id, r.lifecycle_revision, r.cap_id, r.run_id, r.tool_call_id, r.receiver_run, r.idem].every(isId) &&
+    storedRefusal(r.source) === null && (r.source as StoredSource).idem === r.idem && (r.source as StoredSource).receiver.run === r.receiver_run &&
+    typeof r.result_sha256 === "string" && HEX64.test(r.result_sha256) && isTime(r.result_bytes) &&
+    typeof r.status === "string" && STATUSES.includes(r.status) &&
+    orNull(r.orphaned_at, isTime) && orNull(r.abandoned_at, isTime) &&
+    (r.status === "abandoned_unoffered") === (r.abandoned_at !== null) &&
+    (r.status !== "orphaned_incarnation" || r.orphaned_at !== null) &&
+    isTime(r.claimed_at) &&
+    orNull(r.offered_at, isTime) && orNull(r.offer_boundary, isText) && isFlag(r.offer_boundary_known) &&
+    orNull(r.seen_at, isTime) && isFlag(r.seen_known) &&
+    orNull(r.model_input_sha256, (v) => typeof v === "string" && HEX64.test(v)) &&
+    orNull(r.echoed_at, isTime) && orNull(r.echo_kind, isText) && orNull(r.echo_boundary, isText) && isFlag(r.echo_boundary_known) &&
+    typeof r.layer === "string" && LAYERS.includes(r.layer);
+  return typed && consistent(r as ExposureRow);
+}
+
+function validEnded(v: unknown): v is [string, number][] {
+  return Array.isArray(v) && v.length <= ROW_MAX &&
+    v.every((e) => Array.isArray(e) && e.length === 2 && isId(e[0]) && isTime(e[1])) && new Set(v.map((e) => e[0])).size === v.length;
+}
+
+function sameIncarnation(row: ExposureRow, k: Incarnation): boolean {
+  return row.session_key === k.sessionKey && row.session_id === k.sessionId && row.lifecycle_revision === k.lifecycleRevision;
+}
+
+function matches(row: ExposureRow, k: RowKey): boolean {
+  return sameIncarnation(row, k) && (k.capId === undefined || row.cap_id === k.capId) &&
+    (k.runId === undefined || row.run_id === k.runId) && (k.toolCallId === undefined || row.tool_call_id === k.toolCallId) &&
+    (k.receiverRun === undefined || row.receiver_run === k.receiverRun);
+}
+
+export class ExposureLedger {
+  private readonly path: string;
+  private readonly binding: string;
+  private readonly write: (path: string, value: unknown) => void;
+  private data: LedgerFile;
+  /** Set when a write's outcome is unknown: memory may disagree with the disk. Only reload() clears it. */
+  private stopped = false;
+  /** Claims this instance committed and resolved to their caller since it was loaded. In memory only, never
+   * persisted, and emptied by reload(): a row read back from disk (after reload() or a restart) is never releasable.
+   * That covers a claim whose write landed although it was rejected as of unknown outcome, and a claim acknowledged
+   * before the stop whose death or reset may not have reached the disk. Such a row closes abandoned_unoffered when its
+   * capability's death is (re-)issued. */
+  private readonly acknowledged = new Set<string>();
+
+  constructor(root: string, binding: string, options: ExposureLedgerOptions = {}) {
+    this.path = join(root, "exposure-ledger.json");
+    this.binding = binding;
+    this.write = options.write ?? writeJsonAtomic;
+    this.data = { v: 1, binding, rows: [], ended: [] };
+  }
+
+  /** False after a write whose outcome is unknown. Every mutation and read then refuses (ledger_not_durable) until
+   * reload() has re-read the file, so nothing is written over, or offered from, a state the disk may not hold. */
+  get durable(): boolean {
+    return !this.stopped;
+  }
+
+  private live(): void {
+    if (this.stopped) throw new Error("canticle exposure ledger_not_durable: a write's outcome is unknown; reload it from disk");
+  }
+
+  /** Reconcile with the disk after an unknown write: forget every acknowledgement, re-read the file, and only then take
+   * mutations again. If the file cannot be read, the instance stays stopped. The write that stopped it is not replayed:
+   * a reset() or endCapability() that threw ledger_not_durable must be re-issued by its caller after this returns. */
+  reload(): void {
+    this.acknowledged.clear();
+    this.load();
+    this.stopped = false;
+  }
+
+  load(): void {
+    let raw: unknown;
+    try {
+      raw = readJson(this.path);
+    } catch (e) {
+      // V8's JSON.parse messages quote the file's bytes; never pass them on.
+      if (e instanceof SyntaxError) throw new Error("invalid canticle exposure ledger");
+      throw e;
+    }
+    if (raw === null) {
+      this.data = { v: 1, binding: this.binding, rows: [], ended: [] };
+      return;
+    }
+    if (!isObj(raw) || raw.v !== 1 || raw.binding !== this.binding || !Array.isArray(raw.rows) || raw.rows.length > ROW_MAX ||
+      !raw.rows.every(validRow) || !validEnded(raw.ended) || Object.keys(raw).length !== 4) {
+      throw new Error("invalid canticle exposure ledger");
+    }
+    this.data = { v: 1, binding: this.binding, rows: raw.rows, ended: raw.ended };
+  }
+
+  /** Replace the rows durably; on a failed write memory keeps what the disk has. */
+  private commit(rows: ExposureRow[], ended = this.data.ended): void {
+    this.live();
+    const next: LedgerFile = { v: 1, binding: this.binding, rows, ended };
+    try {
+      this.write(this.path, next);
+    } catch (e) {
+      if (e instanceof WriteOutcomeUnknown) {
+        this.stopped = true;
+        throw new Error("canticle exposure ledger_not_durable: the write's outcome is unknown; reload it from disk", { cause: e });
+      }
+      throw new Error("canticle exposure ledger write failed", { cause: e });
+    }
+    this.data = next;
+  }
+
+  /** Fence one result's items as pending. Resolves only once every row is on disk; a failed write rejects and keeps
+   * nothing. The rows record the claim alone: no offer, model input or echo is implied. */
+  async claim(r: ClaimRequest, now: number): Promise<{ claimId: string }> {
+    this.live();
+    const refusal = isTime(now) ? claimRefusal(r) : "bad clock";
+    if (refusal !== null) throw new Error(`canticle exposure claim refused: ${refusal}`);
+    const sources = r.sources.map(projectSource);
+    const again = sources.map(storedRefusal).find((x) => x !== null);
+    if (again !== undefined) throw new Error(`canticle exposure claim refused: ${again}`);
+    if (this.data.ended.some(([capId]) => capId === r.capId)) throw new Error("canticle exposure claim refused: capability ended");
+    const open = new Set(this.data.rows.filter((row) => sameIncarnation(row, r) && row.cap_id === r.capId && row.run_id === r.runId &&
+      row.tool_call_id === r.toolCallId && (row.status === "claimed" || row.status === "orphaned_incarnation")).map((row) => row.idem));
+    if (sources.some((s) => open.has(s.idem))) throw new Error("canticle exposure claim refused: duplicate claim");
+    if (this.data.rows.length + r.sources.length > ROW_MAX) throw new Error("canticle exposure ledger is full");
+    const claimId = `canticle-claim:${randomUUID()}`;
+    const rows = sources.map((s): ExposureRow => ({
+      claim_id: claimId,
+      session_key: r.sessionKey,
+      session_id: r.sessionId,
+      lifecycle_revision: r.lifecycleRevision,
+      cap_id: r.capId,
+      run_id: r.runId,
+      tool_call_id: r.toolCallId,
+      receiver_run: s.receiver.run,
+      idem: s.idem,
+      source: s,
+      result_sha256: r.resultSha256,
+      result_bytes: r.resultBytes,
+      status: "claimed",
+      orphaned_at: null,
+      abandoned_at: null,
+      claimed_at: now,
+      offered_at: null,
+      offer_boundary: null,
+      offer_boundary_known: 0,
+      seen_at: null,
+      seen_known: 0,
+      model_input_sha256: null,
+      echoed_at: null,
+      echo_kind: null,
+      echo_boundary: null,
+      echo_boundary_known: 0,
+      layer: "durable_queued",
+    }));
+    this.commit([...this.data.rows, ...rows]);
+    this.acknowledged.add(claimId);
+    return { claimId };
+  }
+
+  /** Throws unless `claimId`'s payload may be released now: the ledger is durable, this instance committed the claim
+   * and resolved it to its caller, and every row of it is still claimed. A consumer calls this immediately before it
+   * returns payload (S2), and before it records an offer for the claim (S5). */
+  assertReleasable(claimId: string): void {
+    this.live();
+    if (!this.acknowledged.has(claimId)) throw new Error("canticle exposure claim_not_acknowledged: this instance holds no result for that claim");
+    const rows = this.data.rows.filter((row) => row.claim_id === claimId);
+    if (rows.length === 0 || rows.some((row) => row.status !== "claimed")) throw new Error("canticle exposure claim_closed: the claim is no longer open");
+  }
+
+  /** Rows of exactly this incarnation (narrowed by any other key fields given). Copies: callers cannot edit them. */
+  rowsFor(k: RowKey): ExposureRow[] {
+    this.live();
+    return this.data.rows.filter((row) => matches(row, k)).map((row) => structuredClone(row));
+  }
+
+  /** This incarnation's open rows: claimed, or orphaned with exposure unknown. Never another incarnation's. */
+  pending(k: Incarnation): ExposureRow[] {
+    return this.rowsFor(k).filter((row) => row.status === "claimed" || row.status === "orphaned_incarnation");
+  }
+
+  /** The host reset this exact generation. Its claimed rows become orphaned_incarnation: kept, never deleted, never
+   * handed to a successor. Terminal rows are left as they are. */
+  reset(k: Incarnation, now: number): void {
+    this.live();
+    if (![k.sessionKey, k.sessionId, k.lifecycleRevision].every(isId) || !isTime(now)) throw new Error("canticle exposure reset names no exact generation");
+    let changed = false;
+    const rows = this.data.rows.map((row) => {
+      if (!sameIncarnation(row, k) || row.status !== "claimed") return row;
+      changed = true;
+      return { ...row, status: "orphaned_incarnation" as const, orphaned_at: now };
+    });
+    if (changed) this.commit(rows);
+  }
+
+  /** The capability `capId` died (its run ended, reset, rebind, reload, grant change or expiry). Every open row with
+   * no offer recorded closes as abandoned_unoffered, terminally; a row with an offer waits for host settlement. A
+   * capability with rows here is recorded as ended, and takes no new claim. One with none is not recorded: refusing
+   * its claims is the host capability's own revalidation (S4). */
+  endCapability(capId: string, now: number): void {
+    this.live();
+    if (!isId(capId) || !isTime(now)) throw new Error("canticle exposure capability id is invalid");
+    let changed = false;
+    const rows = this.data.rows.map((row) => {
+      if (row.cap_id !== capId || row.offered_at !== null || (row.status !== "claimed" && row.status !== "orphaned_incarnation")) return row;
+      changed = true;
+      return { ...row, status: "abandoned_unoffered" as const, abandoned_at: now };
+    });
+    const record = this.data.rows.some((row) => row.cap_id === capId) && !this.data.ended.some(([id]) => id === capId);
+    if (changed || record) this.commit(rows, record ? [...this.data.ended, [capId, now]] : this.data.ended);
+  }
+}
