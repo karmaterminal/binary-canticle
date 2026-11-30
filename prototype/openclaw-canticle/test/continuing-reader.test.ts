@@ -114,9 +114,9 @@ async function setup(o: { continuing?: boolean; listen?: Obj; extra?: Obj; clock
   };
   // #1509: a Discord key is not a host-local route; the local reader is.
   const binding = makeBinding(cfg, clock, {
-    routeProof: async (sessionKey) => ({ sessionKey, exists: true, onHost: sessionKey !== DISCORD }),
+    routeProof: async (sessionKey: string) => ({ sessionKey, exists: true, onHost: sessionKey !== DISCORD }),
     exposure: { write },
-  } as Obj);
+  });
   try {
     await binding.start();
     await waitFor(() => daemon.accepted === 1 && binding.receiver.current(), "the daemon connection");
@@ -323,7 +323,7 @@ test("a second change during the re-claim withholds everything", async () => {
     let claims = 0;
     env.writes.onWrite = () => {
       claims += 1;
-      if (claims === 2) env.clock.advance(6_000); // the re-claim's write lands, then b expires too
+      if (claims === 2) env.clock.advance(6_000); // the supersede's write lands, then b expires before the re-claim's recheck
     };
     const { cap } = fake({}, { revalidate: (n) => { if (n === 2) env.clock.advance(6_000); } });
     const r = await listen(env, ctxOf(cap));

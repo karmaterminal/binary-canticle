@@ -10,7 +10,12 @@ import { randomBytes } from "node:crypto";
 import { Candidates, type RouteProof } from "./candidates.ts";
 import { AmbientSlots, type Oc0Host } from "./ambient-slots.ts";
 import { join } from "node:path";
-import { type BindingConfig, isNonSharedSessionKey, sessionMatches, tuned } from "./config.ts";
+import { type BindingConfig, isNonSharedSessionKey, parseTune, sessionMatches, tuned } from "./config.ts";
+import {
+  type ContinuingCounts, type ContinuingReaderCapability, capabilityRefusal, ceilingWithin, emptyCounts, ledgerReason,
+} from "./continuing-reader.ts";
+import { payloadSource, sha256 } from "./exposure.ts";
+import { ExposureLedger, type ExposureLedgerOptions } from "./exposure-ledger.ts";
 import { DaemonLink } from "./daemon.ts";
 import { type Entry, type HeardEntry, Journal } from "./journal.ts";
 import { type HushOutcome, Outbox, OutboxClosed, type Row, type SingOutcome, isLive, shownState } from "./outbox.ts";
@@ -64,6 +69,8 @@ export type BindingOptions = {
   /** Host-authoritative canonical key and reply-route check. Without one, ambient candidates fail closed. */
   routeProof?: RouteProof;
   oc0Host?: Oc0Host;
+  /** The continuing reader's exposure ledger options (tests replace its durable write). */
+  exposure?: ExposureLedgerOptions;
 };
 
 const STATE_V = "openclaw-canticle-state/1";
@@ -75,6 +82,11 @@ const CHECKPOINTS_MAX = 256;
 const CLAMP_REASONS = new Set(["none", "class_min", "fair_share", "budget"]);
 const TAINT_MAX = 4_096;
 const MUTES_MAX = 64;
+const CAP_IDS_MAX = 4_096;
+/** Heard entries a continuing pull looks at per call, released or withheld. */
+const CONTINUING_SCAN_MAX = 200;
+const CONTINUING_WITHHELD_SHOWN = 32;
+const PLUGIN_ID = "canticle";
 /** Retract reasons that say the item expired (records.py RETRACT_REASONS). */
 const EXPIRY_REASONS = new Set(["expired", "held_expired"]);
 const CURSOR = /^j:([a-z][a-z0-9-]{0,30}):([0-9a-f]{16}):(\d{1,15})$/;
@@ -101,6 +113,10 @@ export class Binding {
   readonly outbox: Outbox | null;
   readonly candidates: Candidates;
   readonly ambient: AmbientSlots | null;
+  /** The continuing reader's pending/ack ledger (bc#161 S1), present only when listen.continuingReader is set. */
+  readonly exposure: ExposureLedger | null;
+  /** capId → the generation it was first presented for, so one id is never accepted for another (rotation). */
+  private readonly capIds = new Map<string, string>();
   private readonly routeProof: RouteProof;
   private readonly hasHostRouteProof: boolean;
   private readonly provenPayloadRoutes = new Set<string>();
@@ -128,6 +144,7 @@ export class Binding {
     this.hasHostRouteProof = o.routeProof !== undefined;
     this.routeProof = o.routeProof ?? (async (sessionKey) => ({ sessionKey, exists: false, onHost: false }));
     this.candidates = new Candidates(o.root, o.config.binding, o.config.delivery.subscriptions, this.routeProof, o.oc0Host !== undefined, o.config.mainKey);
+    this.exposure = o.config.listen.continuingReader === null ? null : new ExposureLedger(o.root, o.config.binding, o.exposure ?? {});
     this.ambient = o.routeProof && o.oc0Host ? new AmbientSlots(o.root, o.config.binding, o.oc0Host, this.routeProof, o.config.mainKey) : null;
     const self = o.config.station?.keyId ?? null;
     this.receiver = new Receiver(
@@ -256,6 +273,7 @@ export class Binding {
       const now = this.clock();
       this.state = this.loadState(now);
       this.journal.load(this.state.carried_keys, now);
+      this.exposure?.load();
       this.candidates.load(now);
       this.candidates.setMutes(this.state.mutes
         .filter((m) => m.until === null || m.until > now)
@@ -806,6 +824,255 @@ export class Binding {
         pruned_before: prunedBefore,
         filtered,
         entries: ids,
+        receive: { health: rx.health, reasons: rx.reasons },
+      },
+    };
+  }
+
+  /** canticle_listen in continuing-reader mode (bc#161 Option A, S2): only for the configured reader, only with a
+   * host-minted canticle.continuing-reader/1 capability (src/continuing-reader.ts). Payload is released only for
+   * items confirmed on air at selection and again at release; every released item is claimed in the exposure ledger
+   * before any byte returns, and the claim is asserted releasable, then the capability current, synchronously
+   * immediately before the return. Every other item is metadata with counts. A caller without the capability never
+   * reaches this: tools.ts keeps today's listen for it, unchanged. A refusal releases nothing and moves no checkpoint;
+   * a claim it leaves stays unoffered until the capability's death closes it (S4 signals that). */
+  async listenContinuing(
+    c: Caller,
+    p: Obj,
+    o: { capability: unknown; lifecycleRevision: string | null; agentId: string | null; toolCallId: string },
+  ): Promise<Result> {
+    const tool = "canticle_listen";
+    const ledger = this.exposure;
+    const reader = this.cfg.listen.continuingReader;
+    if (this.state === null || !this.running) return this.refuse(tool, "not_running", "the canticle service is not running");
+    if (reader === null || ledger === null) {
+      return this.refuse(tool, "continuing_reader_not_configured", "this binding has no listen.continuingReader, so it takes no continuing-reader capability");
+    }
+    const invalid = capabilityRefusal(o.capability, PLUGIN_ID);
+    if (invalid !== null) return this.refuse(tool, "capability_invalid", `the continuing-reader capability is malformed (${invalid}); there is no fallback`);
+    const cap = o.capability as ContinuingReaderCapability;
+    const d = cap.descriptor;
+    if (c.anonymous || c.subagent || c.sessionId === null || o.lifecycleRevision === null ||
+      d.sessionKey !== c.sessionKey || d.sessionId !== c.sessionId || d.lifecycleRevision !== o.lifecycleRevision ||
+      (o.agentId !== null && d.agentId !== o.agentId) || !c.sessionKey.startsWith(`agent:${d.agentId}:`)) {
+      return this.refuse(tool, "capability_mismatch", "the capability was minted for another session, generation or agent");
+    }
+    if (c.sessionKey !== reader.sessionKey) {
+      return this.refuse(tool, "continuing_reader_not_configured", "this session is not this binding's listen.continuingReader");
+    }
+    if ((p.what ?? "new") !== "new" || (p.view ?? "items") !== "items" || p.since !== undefined) {
+      return this.refuse(tool, "bad_param", "the continuing reader pulls new items only: what new, view items, no since");
+    }
+    const station = p.station ?? null;
+    const stream = p.stream ?? null;
+    if ((station !== null && (typeof station !== "string" || !STATION_NAME.test(station))) || (stream !== null && (typeof stream !== "string" || !STREAM_NAME.test(stream)))) {
+      return this.refuse(tool, "bad_param", "station and stream are exact names");
+    }
+    const limit = p.limit ?? 10;
+    if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > READ_LIMIT_MAX) {
+      return this.refuse(tool, "bad_param", `limit is 1 to ${READ_LIMIT_MAX}`);
+    }
+    if (typeof o.toolCallId !== "string" || o.toolCallId.length === 0 || o.toolCallId.length > 512) {
+      return this.refuse(tool, "bad_param", "the tool call has no id to claim under");
+    }
+    const generation = [d.sessionKey, d.sessionId, d.lifecycleRevision, d.runId].join("\0");
+    const prior = this.capIds.get(d.capId);
+    if (prior !== undefined && prior !== generation) {
+      return this.refuse(tool, "capability_reused", "this capability id was presented for another generation or run");
+    }
+    // 1. Consume: the host's own check first, then ours.
+    try {
+      await cap.revalidate();
+    } catch {
+      return this.refuse(tool, "capability_not_current", "the host no longer holds this capability current");
+    }
+    if (this.state === null || !this.running) return this.refuse(tool, "not_running", "the canticle service stopped");
+    const st = this.state;
+    const now = this.clock();
+    if (d.expiresAt <= now) return this.refuse(tool, "capability_not_current", "the capability has expired");
+    if (prior === undefined) {
+      this.capIds.set(d.capId, generation);
+      if (this.capIds.size > CAP_IDS_MAX) this.capIds.delete(this.capIds.keys().next().value as string);
+    }
+    const ceiling = d.ceiling.tune.map(parseTune);
+    const sub = this.cfg.listen.subscriptions.find((x) => x.sessionKey === c.sessionKey);
+    if (sub === undefined || !ceilingWithin(ceiling, sub.tune)) {
+      return this.refuse(tool, "ceiling_too_wide", "the capability's ceiling names streams this reader's subscription does not tune");
+    }
+    // 2. Select: only items on air now; everything else is counted, never shown.
+    const includeSelf = p.includeSelf === true || this.cfg.listen.includeSelf;
+    const ckey = `continuing:${c.sessionKey}:${c.sessionId}:${o.lifecycleRevision}`;
+    const after = st.checkpoints[ckey]?.seq ?? this.firstNewAfter(now);
+    const counts = emptyCounts();
+    counts.gap = Math.max(0, this.journal.oldest - 1 - after);
+    const withheld: Obj[] = [];
+    let picked: { e: HeardEntry; text: string }[] = [];
+    let last = after;
+    let bytes = 0;
+    let scanned = 0;
+    let filtered = 0;
+    let more = false;
+    const withhold = (e: HeardEntry, air: Air, atRelease: boolean): void => {
+      const key: keyof ContinuingCounts = air.state === "expired" ? (atRelease ? "expired_at_release" : "expired_before_pull")
+        : air.state === "withdrawn" ? (atRelease ? "withdrawn_at_release" : "withdrawn")
+        : air.state === "carried" ? (atRelease ? "carried_at_release" : "carried")
+        : atRelease ? "carried_at_release" : "gap";
+      counts[key] += 1;
+      if (withheld.length < CONTINUING_WITHHELD_SHOWN) withheld.push({ ...entrySummary(e, air), at_release: atRelease });
+    };
+    for (const e of this.journal.scan(after)) {
+      if (e.kind !== "heard" || !this.visible(c, e)) {
+        last = e.seq;
+        continue;
+      }
+      if (!tuned(ceiling, e.frame.station, e.frame.stream) || !this.matches(e, station, stream, includeSelf)) {
+        filtered += 1;
+        last = e.seq;
+        continue;
+      }
+      if (picked.length >= limit || scanned >= CONTINUING_SCAN_MAX) {
+        more = true;
+        break;
+      }
+      scanned += 1;
+      const air = this.airOf(e, now);
+      if (air.state !== "on_air") {
+        withhold(e, air, false);
+        last = e.seq;
+        continue;
+      }
+      const text = renderEntry(e, now, "items", air);
+      const size = Buffer.byteLength(text);
+      if (picked.length > 0 && bytes + size > READ_BYTES_MAX) {
+        more = true;
+        break;
+      }
+      picked.push({ e, text });
+      bytes += size;
+      last = e.seq;
+    }
+    const rx = this.receiver.status();
+    let unstable = 0;
+    const render = (): string => {
+      counts.released = picked.length;
+      const head = [
+        `[canticle:listen] continuing reader, new for this session after ${this.cursor(after)}: ${picked.length} item(s) released${more ? ", more after these" : ""}; next=${this.cursor(last)}`,
+        `receive: ${rx.health}${rx.reasons.length > 0 ? ` (${rx.reasons.join(", ")})` : ""}; delivery: explicit read only`,
+        `withheld, metadata only: expired_before_pull=${counts.expired_before_pull} withdrawn=${counts.withdrawn} carried=${counts.carried} gap=${counts.gap}; ` +
+          `at release: expired=${counts.expired_at_release} withdrawn=${counts.withdrawn_at_release} carried=${counts.carried_at_release}${unstable > 0 ? ` unstable=${unstable}` : ""}`,
+      ];
+      return [...head, "", ...picked.map((x) => x.text)].join("\n\n").replace(/\n{3,}/g, "\n\n");
+    };
+    const incarnation = { sessionKey: c.sessionKey, sessionId: c.sessionId, lifecycleRevision: o.lifecycleRevision };
+    const claimOf = async (text: string): Promise<string | Result> => {
+      try {
+        const { claimId } = await ledger.claim({
+          ...incarnation, capId: d.capId, runId: d.runId, toolCallId: o.toolCallId,
+          resultSha256: sha256(text), resultBytes: Buffer.byteLength(text),
+          sources: picked.map(({ e, text: rendered }) => payloadSource(e.frame, rendered, {
+            run: e.run, source: e.source, journalSequence: e.seq, recordSequence: e.rec_seq,
+          })),
+        }, this.clock());
+        return claimId;
+      } catch (err) {
+        return this.refuse(tool, "exposure_unavailable", `the exposure ledger did not take the claim (${ledgerReason(err) ?? "claim refused"}), so nothing is released`);
+      }
+    };
+    const afterClaim = (reason: string, detail: string): Result => {
+      this.counts.refused += 1;
+      return { text: `[canticle:refused] ${tool}: ${reason}: ${detail}. No payload was released; the claim stays unoffered.`, details: { ok: false, refused: reason, detail } };
+    };
+    /** Drop every picked item that is no longer on air; true when any was dropped. */
+    const recheck = (): boolean => {
+      const t = this.clock();
+      const kept = picked.filter(({ e }) => {
+        const air = this.airOf(e, t);
+        if (air.state === "on_air") return true;
+        withhold(e, air, true);
+        return false;
+      });
+      const changed = kept.length !== picked.length;
+      picked = kept;
+      return changed;
+    };
+    const supersede = (claimId: string): Result | null => {
+      try {
+        ledger.supersede(claimId, this.clock());
+        return null;
+      } catch (err) {
+        return afterClaim(ledgerReason(err) ?? "exposure_unavailable", "the claim could not be superseded");
+      }
+    };
+    // 3. Fence: claim every item durably before any byte can return.
+    let text = render();
+    let claimId: string | null = null;
+    if (picked.length > 0) {
+      const claimed = await claimOf(text);
+      if (typeof claimed !== "string") return claimed;
+      claimId = claimed;
+    }
+    // 4. Release: the host's check again, then every item again, then the two synchronous guards.
+    try {
+      await cap.revalidate();
+    } catch {
+      return afterClaim("capability_not_current", "the host no longer holds this capability current");
+    }
+    if (this.state === null || !this.running) return afterClaim("not_running", "the canticle service stopped before release");
+    if (d.expiresAt <= this.clock()) return afterClaim("capability_not_current", "the capability expired before release");
+    if (claimId !== null && recheck()) {
+      // An item stopped being releasable while the claim was awaited: that claim is never offered, and the reduced
+      // result is claimed once more. A second change withholds everything.
+      const closed = supersede(claimId);
+      if (closed !== null) return closed;
+      claimId = null;
+      text = render();
+      if (picked.length > 0) {
+        const claimed = await claimOf(text);
+        if (typeof claimed !== "string") return claimed;
+        claimId = claimed;
+        if (recheck()) {
+          const again = supersede(claimId);
+          if (again !== null) return again;
+          claimId = null;
+          unstable = picked.length;
+          picked = [];
+        }
+      }
+      text = render();
+    }
+    if (claimId !== null) {
+      try {
+        ledger.assertReleasable(claimId);
+      } catch (err) {
+        return afterClaim(ledgerReason(err) ?? "exposure_unavailable", "the exposure ledger does not hold this claim releasable");
+      }
+    }
+    try {
+      cap.assertCurrent();
+    } catch {
+      return afterClaim("capability_not_current", "the capability is no longer current");
+    }
+    if (picked.length > 0) this.markTainted(c, now);
+    st.checkpoints[ckey] = { seq: Math.max(st.checkpoints[ckey]?.seq ?? 0, last), at: now };
+    trimOldest(st.checkpoints, CHECKPOINTS_MAX);
+    this.saveState();
+    return {
+      text,
+      details: {
+        ok: true,
+        mode: "continuing_reader",
+        what: "new",
+        view: "items",
+        untrusted: picked.length > 0,
+        from: this.cursor(after),
+        next: this.cursor(last),
+        truncated: more,
+        filtered,
+        counts: { ...counts },
+        withheld_unstable: unstable,
+        entries: picked.map(({ e }) => entrySummary(e, { state: "on_air" })),
+        withheld,
+        claim: claimId === null ? null : { claim_id: claimId, cap_id: d.capId, run_id: d.runId, tool_call_id: o.toolCallId, result_sha256: sha256(text) },
         receive: { health: rx.health, reasons: rx.reasons },
       },
     };
