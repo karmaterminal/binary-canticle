@@ -4,10 +4,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { type ClaimRequest, type ExposureRow, ExposureLedger, type Incarnation } from "../src/exposure-ledger.ts";
+import { type ClaimRequest, type ExposureRow, ExposureLedger, type Incarnation, ROW_MAX } from "../src/exposure-ledger.ts";
 import * as ledgerModule from "../src/exposure-ledger.ts";
 import { type PayloadSource, payloadSource, sha256 } from "../src/exposure.ts";
 import { type HeardFrame, heardFrameOf } from "../src/records.ts";
@@ -358,7 +359,11 @@ test("forged source: claim persists a field-by-field projection, never the calle
     assert.deepEqual(Object.keys(projected).sort(), allowed);
     for (const k of ["item", "flags", "times", "sourceBody", "receiver"] as const) assert.notEqual(projected[k], forged[k]);
   }
-  assert.deepEqual(ledgerModule.projectSource(good), good, "projection drops a known field");
+  assert.deepEqual(ledgerModule.projectSource(good), {
+    ...good,
+    sourceBody: { ctype: null, ctypeSha256: sha256(String(good.sourceBody!.ctype)), size: good.sourceBody!.size, sha256: good.sourceBody!.sha256, textSha256: good.sourceBody!.textSha256 },
+    bodyRef: null,
+  }, "projection drops or alters a known field");
   // Through claim: editing the caller's object afterwards cannot reach the stored row.
   const root = tempDir();
   try {
@@ -378,5 +383,203 @@ test("forged source: load refuses a ledger whose stored source carries an extra 
     file.rows[0]!.source.sourceBody.text = MARKER;
     writeFileSync(ledgerFile(root), JSON.stringify(file));
     assert.throws(() => new ExposureLedger(root, BINDING).load(), (e: Error) => /exposure ledger/.test(e.message) && !e.message.includes(MARKER));
+  } finally { removeDir(root); }
+});
+
+// 🌿's review of bc#212 at ec847846: B1 a short write, B2 text shown inside the payload fence, B3 rows whose layer
+// and receipt flags their evidence does not back; N1-N6.
+
+// The fs module object that node:fs's named exports mirror. Patching it and syncing the builtin exports reaches the
+// store's own `writeSync`/`fsyncSync` with no seam in the code. A claim writes synchronously, so the patch is held
+// only while claim() runs up to its returned promise.
+const fsCjs = createRequire(import.meta.url)("node:fs") as typeof import("node:fs");
+const realWrite = fsCjs.writeSync, realFsync = fsCjs.fsyncSync;
+function patchFs<T>(patch: { writeSync?: unknown; fsyncSync?: unknown }, run: () => T): T {
+  Object.assign(fsCjs, patch); syncBuiltinESMExports();
+  try { return run(); } finally { Object.assign(fsCjs, { writeSync: realWrite, fsyncSync: realFsync }); syncBuiltinESMExports(); }
+}
+const errno = (code: string): Error => Object.assign(new Error(`${code}: simulated`), { code });
+
+/** writeSync that writes at most `limit` bytes per call; after `calls` calls it fails as a full disk does
+ * (libuv returns the partial count, then ENOSPC), or makes no progress. */
+function limitedWriter(limit: number, calls: number, then: "enospc" | "zero" | "none"): unknown {
+  let n = 0;
+  return (fd: number, data: string | Uint8Array, offset?: number | null, length?: number | null): number => {
+    n += 1;
+    if (n > calls && then === "enospc") throw errno("ENOSPC");
+    if (n > calls && then === "zero") return 0;
+    const buf = typeof data === "string" ? Buffer.from(data, "utf8") : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+    const off = typeof data === "string" ? 0 : offset ?? 0;
+    const len = typeof data === "string" ? buf.length : length ?? buf.length - off;
+    return realWrite(fd, buf, off, Math.min(len, limit));
+  };
+}
+
+async function outcome(p: Promise<unknown>): Promise<string> {
+  try { await p; return "resolved"; } catch (e) { return (e as Error).message; }
+}
+
+for (const then of ["enospc", "zero"] as const) {
+  test(`B1 short write (${then}): the claim rejects and the previous ledger still loads`, async () => {
+    const root = tempDir();
+    try {
+      const ledger = open(root);
+      await ledger.claim(request({}, [1]), now);
+      const before = readFileSync(ledgerFile(root));
+      const result = await outcome(patchFs({ writeSync: limitedWriter(100, 1, then) }, () => ledger.claim(request({ toolCallId: "call-2" }, [2, 3, 4]), now)));
+      // The disk first: the earlier durable row must survive whatever the claim reported.
+      assert.deepEqual(open(root).rowsFor(A).map((x) => x.tool_call_id), ["call-1"], "the previous ledger no longer loads");
+      assert.deepEqual(readFileSync(ledgerFile(root)), before);
+      assert.notEqual(result, "resolved", "a short write resolved the claim");
+      assertNoPayload(result);
+      assert.deepEqual(ledger.rowsFor(A).map((x) => x.tool_call_id), ["call-1"]);
+    } finally { removeDir(root); }
+  });
+}
+
+test("B1 control: a writer that takes 7 bytes per call is looped to the end and the claim is durable", async () => {
+  const root = tempDir();
+  try {
+    const ledger = open(root);
+    await ledger.claim(request({}, [1]), now);
+    assert.equal(await outcome(patchFs({ writeSync: limitedWriter(7, Infinity, "none") }, () => ledger.claim(request({ toolCallId: "call-2" }, [2, 3]), now))), "resolved");
+    assert.deepEqual(open(root).rowsFor(A).map((x) => x.tool_call_id), ["call-1", "call-2", "call-2"]);
+  } finally { removeDir(root); }
+});
+
+test("N6 directory fsync: EIO rejects the claim; a filesystem that cannot fsync a directory (EINVAL) does not", async () => {
+  for (const [code, expect] of [["EIO", "rejected"], ["EINVAL", "resolved"]] as const) {
+    const root = tempDir();
+    try {
+      const ledger = open(root);
+      let calls = 0;
+      const fsync = (fd: number): void => { calls += 1; if (calls === 2) throw errno(code); realFsync(fd); };
+      const result = await outcome(patchFs({ fsyncSync: fsync }, () => ledger.claim(request({}, [1]), now)));
+      assert.equal(calls, 2, "the file and its directory are each fsynced once");
+      assert.equal(result === "resolved" ? "resolved" : "rejected", expect, `${code}: ${result}`);
+    } finally { removeDir(root); }
+  }
+});
+
+test("B2 fence text: a body_ref URL and a binary body's ctype, rendered inside the fence, reach the ledger only as sha256", async () => {
+  const root = tempDir();
+  try {
+    const mark = "fence-marker-0d6b2e";
+    const url = `https://example.invalid/${mark}`, ctype = `application/x-${mark}`; // a valid media type: a grammar would keep it
+    const fields = (seq: number, c: string | number): Record<string, unknown> => ({
+      ...frameFields({ station: "cael", key_id: KEY_CAEL, stream: "chatter", seq, issued_at: now - 1_000 }),
+      body: { ctype: c, size: 3, sha256: HEX, base64: "AAAA" }, body_ref: { url, sha256: HEX, size: 9 },
+    });
+    const sources = [fields(7, ctype), fields(8, 42)].map((rec, i) => {
+      const frame = heardFrameOf(rec) as HeardFrame;
+      const rendered = renderFrame(frame, now);
+      const fence = rendered.slice(rendered.indexOf("<<<EXTERNAL_UNTRUSTED_CONTENT"));
+      assert.ok(fence.includes(url) && (i > 0 || fence.includes(ctype)), "precondition: both render inside the fence");
+      return payloadSource(frame, rendered, { run: "run-1", source: "live", journalSequence: 7 + i, recordSequence: 7 + i });
+    });
+    const ledger = open(root);
+    await ledger.claim(request({ sources }), now);
+    const bytes = readFileSync(ledgerFile(root));
+    assert.equal(occurrences(bytes, mark), 0, "fence text reached the ledger file");
+    assert.equal(occurrences(bytes, sha256(url)), 2, "positive control: the URL is kept as its sha256");
+    assert.equal(occurrences(bytes, sha256(ctype)), 1, "positive control: the string ctype is kept as its sha256");
+    assert.equal(occurrences(bytes, sources[0]!.renderedSha256), 1);
+    const rows = ledger.rowsFor(A);
+    assert.deepEqual(rows.map((x) => x.source.bodyRef), [{ urlSha256: sha256(url), sha256: HEX, size: 9 }, { urlSha256: sha256(url), sha256: HEX, size: 9 }]);
+    assert.deepEqual(rows.map((x) => x.source.sourceBody), [
+      { ctype: null, ctypeSha256: sha256(ctype), size: 3, sha256: HEX, textSha256: null },
+      { ctype: 42, ctypeSha256: null, size: 3, sha256: HEX, textSha256: null },
+    ]);
+  } finally { removeDir(root); }
+});
+
+test("B3 tampered rows: load refuses a layer or receipt flag its evidence does not back; genuine evidence loads", async () => {
+  const root = tempDir();
+  try {
+    await open(root).claim(request({}, [1]), now);
+    const file = JSON.parse(readFileSync(ledgerFile(root), "utf8")) as { rows: Record<string, unknown>[] };
+    const genuine = file.rows[0]!;
+    const put = (row: Record<string, unknown>): void => writeFileSync(ledgerFile(root), JSON.stringify({ ...file, rows: [row] }));
+    const H = "cd".repeat(32);
+    const offered = { offered_at: now + 1, layer: "host_returned" };
+    const seen = { ...offered, seen_at: now + 2, seen_known: 1, model_input_sha256: H, layer: "model_seen" };
+    const tampered: [string, Record<string, unknown>][] = [
+      ["prince_encountered and seen_known with no evidence", { layer: "prince_encountered", seen_known: 1 }],
+      ["host_returned with no offer", { layer: "host_returned" }],
+      ["a layer below its evidence", { ...offered, layer: "durable_queued" }],
+      ["seen_known without seen_at", { ...seen, seen_at: null }],
+      ["seen_known without the model-input hash", { ...seen, model_input_sha256: null }],
+      ["seen_at while seen is unknown", { ...offered, seen_at: now + 2 }],
+      ["a model-input hash while seen is unknown", { ...offered, model_input_sha256: H }],
+      ["offer boundary known with no offer", { offer_boundary_known: 1 }],
+      ["an offer boundary value while unknown", { ...offered, offer_boundary: "b-1" }],
+      ["echo boundary known with no echo", { echo_boundary_known: 1 }],
+      ["echo_kind free text", { ...seen, echoed_at: now + 3, echo_kind: "anything at all", layer: "prince_encountered" }],
+      ["echo_kind with no echo", { echo_kind: "canticle_ack" }],
+      ["an echo with no kind", { ...seen, echoed_at: now + 3, layer: "prince_encountered" }],
+      ["claimed with orphaned_at", { orphaned_at: now + 1 }],
+      ["claimed with abandoned_at", { abandoned_at: now + 1 }],
+      ["abandoned_unoffered after an offer", { ...offered, status: "abandoned_unoffered", abandoned_at: now + 5 }],
+      ["negative result_bytes", { result_bytes: -1 }],
+      ["a claim id this ledger did not mint", { claim_id: "x" }],
+    ];
+    for (const [name, over] of tampered) {
+      put({ ...genuine, ...over });
+      assert.throws(() => open(root), /invalid canticle exposure ledger/, name);
+    }
+    put(genuine);
+    assertOnlyClaimed(open(root).rowsFor(A)[0]!);
+    // Every receipt with its evidence; a known boundary may be null (frond-ear: known, none read yet).
+    put({ ...genuine, ...seen, offer_boundary: "c-7", offer_boundary_known: 1, echoed_at: now + 3, echo_kind: "canticle_ack",
+      echo_boundary: null, echo_boundary_known: 1, layer: "prince_encountered" });
+    assert.equal(open(root).rowsFor(A)[0]?.layer, "prince_encountered");
+  } finally { removeDir(root); }
+});
+
+test("N1/N4 the row cap: one claim cannot exceed it, and a full ledger refuses the next claim unchanged", async () => {
+  const root = tempDir();
+  try {
+    const ledger = open(root);
+    const many = Array.from({ length: ROW_MAX + 1 }, (_, i) => source(i + 1).source);
+    await assert.rejects(ledger.claim(request({ sources: many }), now), /too many sources$/);
+    await ledger.claim(request({ sources: many.slice(0, ROW_MAX) }), now);
+    const before = readFileSync(ledgerFile(root));
+    await assert.rejects(ledger.claim(request({ toolCallId: "call-2", sources: [many[ROW_MAX]!] }), now), /ledger is full/);
+    assert.deepEqual(readFileSync(ledgerFile(root)), before);
+    assert.equal(open(root).rowsFor(A).length, ROW_MAX);
+  } finally { removeDir(root); }
+});
+
+test("N2 a capability the ledger saw die takes no new claim, and an open item is not claimed twice", async () => {
+  const root = tempDir();
+  try {
+    const ledger = open(root);
+    await ledger.claim(request(), now);
+    await assert.rejects(ledger.claim(request(), now), /duplicate claim$/);
+    ledger.endCapability("cap-1", now + 20);
+    await assert.rejects(ledger.claim(request({ toolCallId: "call-9" }), now + 21), /capability ended$/);
+    await assert.rejects(open(root).claim(request({ toolCallId: "call-9" }), now + 21), /capability ended$/, "the death was not durable");
+    await open(root).claim(request({ capId: "cap-2", toolCallId: "call-9" }), now + 21); // control: a live capability claims
+    assert.deepEqual(open(root).pending(A).map((x) => x.cap_id), ["cap-2", "cap-2"]);
+  } finally { removeDir(root); }
+});
+
+test("N3 a long state key, which is never rendered, does not refuse the claim", async () => {
+  const root = tempDir();
+  try {
+    const frame = heardFrameOf(frameFields({ station: "cael", key_id: KEY_CAEL, stream: "chatter", seq: 1, issued_at: now - 1_000, state_key: "k".repeat(600) })) as HeardFrame;
+    const rendered = renderFrame(frame, now);
+    assert.equal(rendered.includes("k".repeat(600)), false, "precondition: the state key is not rendered");
+    await open(root).claim(request({ sources: [payloadSource(frame, rendered, { run: "run-1", source: "live", journalSequence: 1, recordSequence: 1 })] }), now);
+    assert.equal(open(root).rowsFor(A)[0]?.source.stateKey?.length, 600);
+  } finally { removeDir(root); }
+});
+
+test("N5 a corrupt ledger file is refused as invalid without quoting its bytes", () => {
+  const root = tempDir();
+  try {
+    writeFileSync(ledgerFile(root), `{"v":1,"binding":"rune","rows":[${MARKER}`);
+    assert.throws(() => open(root), (e: Error) => e.message === "invalid canticle exposure ledger" && !String(e.cause ?? "").includes(MARKER) &&
+      !String(e.stack).includes(MARKER));
   } finally { removeDir(root); }
 });
