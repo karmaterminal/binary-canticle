@@ -5,6 +5,10 @@
 // here writes them. Field names follow frond-ear's custody columns (claimed/offered/echoed, boundaries with `*_known`
 // flags) so the two seats' receipts compare row for row; frond-ear has no model-seen column, so `seen_*` is new.
 // Rows keep hashes and provenance only, never payload bytes: a source is checked strictly, then stored as a projection.
+// A write whose outcome is unknown stops the instance (ledger_not_durable) until reload(). A reset() or endCapability()
+// that threw ledger_not_durable may not be on disk: reload() does not replay it, so re-issue it after reload(). Until
+// then its rows read back as claimed (nothing from before the stop is releasable), and a new claim under that
+// capability is accepted here: refusing it is the host capability's revalidation (S4).
 // Nothing calls this yet: S2 wires it to canticle_listen.
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -323,10 +327,11 @@ export class ExposureLedger {
   private data: LedgerFile;
   /** Set when a write's outcome is unknown: memory may disagree with the disk. Only reload() clears it. */
   private stopped = false;
-  /** Claims this instance committed and resolved to their caller. In memory only, never persisted: a row read back
-   * from disk (after reload() or a restart) belongs to a claim no caller here holds a result for. That includes a
-   * claim whose write landed although it was rejected as of unknown outcome. Such a row is never releasable, and it
-   * closes abandoned_unoffered when its capability dies. */
+  /** Claims this instance committed and resolved to their caller since it was loaded. In memory only, never
+   * persisted, and emptied by reload(): a row read back from disk (after reload() or a restart) is never releasable.
+   * That covers a claim whose write landed although it was rejected as of unknown outcome, and a claim acknowledged
+   * before the stop whose death or reset may not have reached the disk. Such a row closes abandoned_unoffered when its
+   * capability's death is (re-)issued. */
   private readonly acknowledged = new Set<string>();
 
   constructor(root: string, binding: string, options: ExposureLedgerOptions = {}) {
@@ -346,9 +351,11 @@ export class ExposureLedger {
     if (this.stopped) throw new Error("canticle exposure ledger_not_durable: a write's outcome is unknown; reload it from disk");
   }
 
-  /** Reconcile with the disk after an unknown write: re-read the file, and only then take mutations again. If the
-   * file cannot be read, the instance stays stopped. */
+  /** Reconcile with the disk after an unknown write: forget every acknowledgement, re-read the file, and only then take
+   * mutations again. If the file cannot be read, the instance stays stopped. The write that stopped it is not replayed:
+   * a reset() or endCapability() that threw ledger_not_durable must be re-issued by its caller after this returns. */
   reload(): void {
+    this.acknowledged.clear();
     this.load();
     this.stopped = false;
   }
