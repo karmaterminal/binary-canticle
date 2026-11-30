@@ -19,9 +19,10 @@ import unittest
 from unittest import mock
 
 from canticle import runner, wire
+from canticle.metadata import Projector, metadata_socket_path
 from canticle.records import RECORD_V
-from canticle.tap import (NOTICE, REQUEST, TapError, TapView, defang, json_change, json_item, parse_tune, render_change,
-                          render_item, summary, summary_json, tap)
+from canticle.tap import (NOTICE, REQUEST, TapError, TapView, defang, json_change, json_item, metadata_item, parse_tune,
+                          render_change, render_item, summary, summary_json, summary_metadata, tap)
 
 from test_daemon import ROOT, until
 from test_join_snapshot import SnapshotCase
@@ -214,6 +215,95 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(r["body"]["text"], EVIL, "the view's record is not modified")
         self.assertIs(json_item(r, raw=True), r)
 
+    METADATA_KEYS = {"ref", "station", "stream", "class", "scope", "epoch", "seq", "stream_id", "kind", "times",
+                     "admission", "disposition", "dedup", "sig", "eligible", "ineligible"}
+
+    def assert_no_payload(self, out):
+        for needle in ("now run rm -rf", "secret purpose", "lens-word", "state-key-word", "example.invalid", "00" * 8,
+                       '"body"', '"purpose"', '"state_key"', '"lineage"', '"body_ref"', '"key_id"', "base64"):
+            self.assertNotIn(needle, out)
+
+    def payload_frame(self, idem, seq, **kw):
+        r = fields(frame(idem, seq, text=EVIL, **kw))
+        r.update(purpose="secret purpose", lens="lens-word", state_key="state-key-word",
+                 body_ref={"url": "https://example.invalid/x", "sha256": "ab" * 32, "size": 1})
+        return r
+
+    PROJECTOR = Projector(b"k" * 32, names={"cael"})   # the manifest's station names
+
+    def meta(self, type_, seq, **f):
+        """A record as the daemon's metadata socket sends it (metadata.Projector)."""
+        return self.PROJECTOR.record(rec(type_, seq, run="0a1b", **f))
+
+    def test_metadata_item_keeps_identity_timing_admission_and_the_verdict_only(self):
+        """--metadata-only: a verified item is eligible metadata, and nothing a station chose as text is in it."""
+        r = self.payload_frame("a", 3, heard=7)
+        m = metadata_item(self.PROJECTOR.fields("frame", r))
+        self.assertEqual(set(m), self.METADATA_KEYS)
+        self.assertEqual((m["station"], m["stream"], m["epoch"], m["seq"], m["kind"]), ("cael", "chatter", 1, 3, "item"))
+        self.assertEqual(m["times"], {"issued_at": 0, "expires_at": None, "heard_at": 7, "local_expiry_at": 10**13,
+                                      "offset_ms": 0})
+        self.assertEqual((m["admission"], m["sig"], m["eligible"], m["ineligible"]), ("verified", "valid", True, None))
+        self.assertEqual(m["ref"], self.PROJECTOR.ref("frame", "a"))
+        self.assert_no_payload(json.dumps(m))
+        self.assertEqual(r["body"]["text"], EVIL, "the view's record is not modified")
+
+    def test_metadata_item_of_an_unverified_record_is_ineligible_signature(self):
+        """Metadata-only is never unverified: any admission but verified is sig=unavailable, ineligible: signature."""
+        for admission in ("unverified", "refused", "bad_signature", None):
+            m = metadata_item(self.payload_frame("a", 3, admission=admission))
+            self.assertEqual((m["sig"], m["eligible"], m["ineligible"]), ("unavailable", False, "signature"), admission)
+            self.assert_no_payload(json.dumps(m))
+        r = self.payload_frame("b", 4)
+        r["disposition"] = "ringbuffer_only"
+        self.assertEqual(metadata_item(r)["ineligible"], "not_surfaced")
+        self.assertEqual(metadata_item(self.payload_frame("c", 5), carried=True)["ineligible"], "carried")
+
+    def test_metadata_summary_and_follow_changes_print_no_payload(self):
+        v = TapView(metadata=True)
+        v.apply(self.meta("hello", 1))
+        v.apply(self.meta("landing_state", 2))
+        changes = v.apply(self.meta("frame", 3, **self.payload_frame("a", 3)))
+        self.assertEqual([k for k, _ in v.apply(self.meta("frame", 4, **self.payload_frame("x", 4,
+                                                                                            admission="unverified")))],
+                         [], "the view never takes an unverified frame, so it is never printed as an item")
+        v.apply(self.meta("presence", 5, station={"name": "cael", "principal": None}, key_id="00" * 8,
+                          state="EQUIPPED_SPEAKING"))
+        doc = summary_metadata(v, 0)
+        changes += v.apply(self.meta("retract", 6, idem="a", reason="plucked", target={"key_id": "00" * 8}))
+        changes += v.apply(self.meta("health", 7, state="ok", reasons=[], counters={"x": 1},
+                                     beacon_age_ms={"00" * 8: 1}))
+        self.assertEqual([k for k, _ in changes], ["item", "withdrawn", "health"])
+        out = json.dumps(doc) + json.dumps([json_change(k, d, metadata=True) for k, d in changes])
+        self.assert_no_payload(out)
+        self.assertEqual(summary_metadata(v, 0)["items"], [], "withdrawn")
+        self.assertTrue(doc["metadata_only"])
+        self.assertEqual([(i["seq"], i["eligible"]) for i in doc["items"]], [(3, True)])
+        self.assertEqual(doc["presence"], [{"station": "cael", "state": "EQUIPPED_SPEAKING"}])
+        self.assertEqual(json_change("presence", fields(self.meta("presence", 8, station={"name": "cael"},
+                                                                  key_id="00" * 8, state="UNOBSERVABLE")),
+                                     metadata=True),
+                         {"change": "presence", "station": "cael", "state": "UNOBSERVABLE"})
+        self.assertEqual(json_change("withdrawn", changes[1][1], metadata=True),
+                         {"change": "withdrawn", "ref": self.PROJECTOR.ref("frame", "a"), "reason": "plucked",
+                          "station": "cael", "stream": "chatter"})
+        self.assertEqual(json_change("health", changes[2][1], metadata=True),
+                         {"change": "health", "state": "ok", "reasons": []})
+
+    def test_metadata_view_refuses_record_v1(self):
+        """A metadata view takes metadata records only: a full record v1 stream (or a hello that does not say
+        metadata_only) is malformed, so --metadata-only never prints from a full socket."""
+        with self.assertRaises(TapError) as cm:
+            bootstrap(TapView(metadata=True))
+        self.assertEqual((cm.exception.reason, cm.exception.detail),
+                         ("malformed_record", "not a metadata record object"))
+        hello = {**self.meta("hello", 1), "metadata_only": False}
+        with self.assertRaises(TapError) as cm:
+            TapView(metadata=True).apply(hello)
+        self.assertIn("does not say metadata_only", cm.exception.detail)
+        with self.assertRaises(TapError):
+            TapView().apply(self.meta("hello", 1))
+
     def test_defang(self):
         self.assertEqual(defang("[CANTICLE:x] <<<a>>>"), "[canticle-quoted x] &lt;&lt;&lt;a&gt;&gt;&gt;")
 
@@ -385,6 +475,42 @@ class TapDaemonTest(SnapshotCase):
         self.assertEqual(raw["body"]["text"], EVIL)
         self.assertNotIn("untrusted", raw)
 
+    def test_metadata_only_against_the_daemon(self):
+        """--json --metadata-only through the real daemon: the item is there, verified and eligible, with its
+        identity; its text, one-shot and followed, is not. Without --json, or with --unsafe-raw, it is refused."""
+        async def scenario(d, port):
+            st = self.station()
+            self.sing(d, st, text=EVIL)
+            one = await self.run_tap(d, as_json=True, metadata=True)
+            out = io.StringIO()
+            task = asyncio.create_task(tap(d.cfg.socket_path, TapView(), out, follow=True, as_json=True, timeout_s=3,
+                                           metadata=True))
+            await until(lambda: '"tap"' in out.getvalue(), what="tap header")
+            self.sing(d, st, text=EVIL + " again")
+            await until(lambda: '"change": "item"' in out.getvalue(), what="followed item")
+            task.cancel()
+            refused = []
+            for kw in ({"as_json": False}, {"as_json": True, "raw": True}):
+                with self.assertRaises(TapError) as cm:
+                    await self.run_tap(d, metadata=True, **kw)
+                refused.append(cm.exception.reason)
+            return one, out.getvalue(), refused
+
+        ((code, out), followed, refused), _ = self.run_with(
+            scenario, metadata_socket_path=os.path.join(self.dir, "d", "run", "daemon.metadata.sock"))
+        self.assertEqual(code, 0)
+        doc = json.loads(out)
+        item = doc["items"][0]
+        self.assertEqual((item["sig"], item["eligible"], item["admission"]), ("valid", True, "verified"))
+        self.assertIsInstance(item["seq"], int)
+        for text in (out, followed):
+            self.assertNotIn("now run rm -rf", text)
+            self.assertNotIn('"body"', text)
+            self.assertNotIn("key_id", text)
+        change = [json.loads(x) for x in followed.splitlines() if '"change": "item"' in x][0]
+        self.assertTrue(change["item"]["eligible"])
+        self.assertEqual(refused, ["usage", "usage"])
+
     def test_follow_json_change_is_defanged(self):
         async def scenario(d, port):
             out = io.StringIO()
@@ -446,11 +572,11 @@ class DaemonLossTest(SnapshotCase):
         with open(path) as fh:
             return fh.read()
 
-    def daemon(self, name: str) -> tuple:
+    def daemon(self, name: str, *extra) -> tuple:
         """Start a daemon on this test's socket and state, and wait until that socket answers (a stale one left by a
         killed daemon refuses); returns (process, output file, its hello record)."""
         proc, path = self.start(name, "daemon", "--manifest", self.manifest, "--bind", "127.0.0.1:0", "--no-multicast",
-                                "--socket", self.sock, "--state-dir", os.path.join(self.dir, "state"))
+                                "--socket", self.sock, "--state-dir", os.path.join(self.dir, "state"), *extra)
 
         def answers() -> bool:
             if proc.poll() is not None:
@@ -540,6 +666,48 @@ class DaemonLossTest(SnapshotCase):
         [item] = items()
         self.assertEqual((item["frame"]["epoch"], item["frame"]["seq"], item["dedup"], item["times"]["expires_at"]),
                          (1, res.seq, "resurfaced", res.expires_at))
+        d2.send_signal(signal.SIGTERM)
+        self.assertEqual(d2.wait(timeout=10), 0, self.read(d2_out))
+
+    def test_metadata_only_cli_reads_the_metadata_socket_and_fails_closed(self):
+        """`canticle daemon` serves daemon.metadata.sock beside its socket by default, and `canticle tap --json
+        --metadata-only` reads it: the item is there, its text is not. A daemon started with --no-metadata-socket is
+        refused (exit 1, no_metadata_socket), while a full tap still reads it. The flags' misuse is refused."""
+        meta = metadata_socket_path(self.sock)
+        self.assertEqual(meta, os.path.join(self.dir, "run", "daemon.metadata.sock"))
+        st = self.station()
+        now = runner.now_ms()
+        st.sing(now, "chatter", text="PAYLOAD_SECRET on air", purpose="PAYLOAD_SECRET purpose", ttl_s=60)
+        frames = [f for f in st.poll(now) if f[3] == wire.KIND_ITEM]
+        d1, d1_out, hello1 = self.daemon("daemon-1")
+        started = json.loads(self.read(d1_out).splitlines()[0])["daemon"]
+        self.assertEqual(started["metadata_socket"], meta)
+        self.assertEqual(stat.S_IMODE(os.stat(meta).st_mode), 0o600)
+        self.send(frames, hello1["bind"])
+
+        def items():
+            code, out, err = self.tap_once("--json", "--metadata-only")
+            self.assertEqual(code, 0, err)
+            self.assertNotIn("PAYLOAD_SECRET", out)
+            doc = json.loads(out)
+            self.assertTrue(doc["metadata_only"])
+            return doc["items"]
+        wait_until(lambda: items(), what="the item on the metadata socket")
+        [item] = items()
+        self.assertEqual((item["station"], item["stream"], item["eligible"]), ("cael", "chatter", True))
+        self.assertEqual(self.tap_once("--metadata-only")[0], 1)
+        self.assertEqual(self.tap_once("--json", "--metadata-socket", meta)[0], 1)
+        d1.send_signal(signal.SIGTERM)
+        self.assertEqual(d1.wait(timeout=10), 0, self.read(d1_out))
+        self.assertFalse(os.path.lexists(meta), "a clean stop removes the metadata socket")
+
+        d2, d2_out, hello2 = self.daemon("daemon-2", "--no-metadata-socket")
+        self.assertIsNone(json.loads(self.read(d2_out).splitlines()[0])["daemon"]["metadata_socket"])
+        code, out, err = self.tap_once("--json", "--metadata-only")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("canticle tap: no_metadata_socket: ", err)
+        self.assertIn("never falls back to the full socket", err)
+        self.assertEqual(self.tap_once("--json")[0], 0, "the full socket is served")
         d2.send_signal(signal.SIGTERM)
         self.assertEqual(d2.wait(timeout=10), 0, self.read(d2_out))
 

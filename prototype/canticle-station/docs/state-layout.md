@@ -33,6 +33,10 @@ $XDG_RUNTIME_DIR/canticle-<name>.sock    a station's control socket (mode 0600, 
                                          --control it is canticle-<key_id>.sock, in /tmp if XDG_RUNTIME_DIR is unset
 $XDG_RUNTIME_DIR/canticle/daemon.sock    the host daemon's record socket (§11.1): directory 0700, socket 0600,
                                          peer uid checked. No /tmp fallback: without XDG_RUNTIME_DIR pass --socket
+$XDG_RUNTIME_DIR/canticle/daemon.metadata.sock
+                                         the host daemon's metadata-only socket (#201): the same directory, mode and
+                                         peer uid check; every record projected to metadata fields, never payload.
+                                         Beside --socket by default; --no-metadata-socket serves none
 
 ~/.venvs/canticle/                       the venv the package is installed into (README, example units)
 ```
