@@ -756,8 +756,11 @@ rate-limited decision `[proposed: #168]`. Today:
   scheduler and no Canticle text in `continue_work.reason`, and "stay tuned, sleep in" arms no turn
   `[proposed: #161]`. A **canticle-triggered (ambient) wake** stays open: the OpenClaw plugin wires no wake
   path (per binary-canticle@08c11127 `prototype/openclaw-canticle/README.md:9`) `[open: #161]`. The **exact
-  continuing-reader crossing** (session binding, custody, a model-input receipt) is not yet proved
-  `[open: #161]`.
+  continuing-reader crossing** (session binding, custody, a model-input receipt) is not yet proved, and
+  today the payload read is refused: #145/#154 admit an exact isolated local subagent to payloads, not
+  the ordinary Discord-bound continuing session, which may still read digests only (per
+  `prototype/openclaw-canticle/README.md`, `payloadSessions`), and the amendment keeps that refusal as a
+  negative control `[open: #161]`.
 
 Which classes may wake is #176 decision 1 (§0.7). frond-ear `405e491` (`405e49183f76ed03066fe4d93bd4f75c2cdcc541`,
 `main`, after frond-ear#124 and #126) builds it:
