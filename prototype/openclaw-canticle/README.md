@@ -151,6 +151,37 @@ never to a call that names no session.
   truncated or missing join snapshot (`joined_late`) and a run the daemon ended; a header line says when retention
   pruned entries past a cursor (`pruned_before`).
 
+#### Continuing-reader mode (bc#161 Option A, S2)
+
+A prince that elects a later turn with `continue_work` may, on that work-wake turn, pull payload for one exact
+session that is *not* in `listen.payloadSessions`, such as a Discord-bound one. Only the host can open it: OpenClaw
+mints a `canticle.continuing-reader/1` capability for that run (S4, not yet built) and hands it to the tool factory
+context as `continuingReader`. `src/continuing-reader.ts` holds its type and the checks below.
+
+- **Without the capability nothing changes.** Every caller reads exactly as above (#145/#154): payload refused
+  unless listed, digests only for subscribed sessions. With it, `status`, `mute` and the other tools ignore it.
+- **Config.** `listen.continuingReader: { sessionKey }` names the one session: canonical, exact, non-shared, not a
+  sub-agent, with exactly one `listen.subscriptions` entry, not in `payloadSessions`, with `publish.enabled` false and
+  no `delivery.subscriptions`.
+- **Consume.** A malformed capability is refused (`capability_invalid`) with no fallback. Its descriptor must name
+  this caller's session key, session id, lifecycle revision and agent (`capability_mismatch`), and this binding's
+  reader; one `capId` is never accepted for another generation (`capability_reused`). `revalidate()` is awaited
+  and the capability must not have expired (`capability_not_current`). Its ceiling (a `station:stream` list, hashed
+  as `sha256(JSON.stringify(list))`) must sit inside the reader's subscription tune (`ceiling_too_wide`).
+- **Select.** `what: "new"`, `view: "items"` only, from the reader's own checkpoint for that generation. Only items
+  on air now are candidates. Expired, withdrawn, carried and gap items are metadata, counted in `details.counts`
+  (`expired_before_pull`, `withdrawn`, `carried`, `gap`).
+- **Fence.** Every candidate is claimed in the exposure ledger (`exposure-ledger.json`, S1) before any byte can
+  return; a claim the ledger refuses releases nothing (`exposure_unavailable`).
+- **Release.** `revalidate()` is awaited again, and every item is checked on air again. One that stopped being
+  releasable is withheld and counted (`expired_at_release`, `withdrawn_at_release`, `carried_at_release`); the
+  claim is marked `superseded`, never offered, and the reduced result is claimed once more. A second change
+  withholds everything. Then the ledger's `assertReleasable` (`ledger_not_durable`, `claim_not_acknowledged`,
+  `claim_closed`) and the capability's `assertCurrent()` run synchronously, immediately before the return. A
+  refusal after the claim releases nothing; the claim stays unoffered until the capability's death closes it.
+- **What it is not.** A tool return is not an offer, model input or encounter: those are S5's host settlement and
+  S3's `canticle_ack`. There is no wake, no push and no second scheduler.
+
 ### The sing and hush results
 
 | `canticle_sing` status | Meaning |
@@ -378,6 +409,7 @@ For full heard text, add the exact session to `listen.payloadSessions` and use `
 | `listen.subscriptions` | `[]` | At most 64 unique exact `sessionKey` entries, each with 1–16 `tune` patterns using the `listen.tune` grammar. No wildcard session keys. Read scope is empty unless explicitly configured; binding-global ingestion is unchanged. |
 | `listen.includeSelf` | `false` | Show this binding's own subscribed items in reads by default. |
 | `listen.payloadSessions` | `[]` | Canonical exact session keys that may read heard text when the host route resolver is available. Wildcards, prefixes, uppercase spelling and every agent's shared main key (`agent:<id>:<session.mainKey>`, default `main`) are refused (at most 64). |
+| `listen.continuingReader` | none | `{ sessionKey }`: the one session that may read payload with a host-minted continuing-reader capability. See [Continuing-reader mode](#continuing-reader-mode-bc161-option-a-s2). |
 | `journal.maxEntries`, `maxBytes`, `maxAgeHours` | 5 000, 8 MiB, 24 | See [Bounds](#bounds). |
 | `publish.enabled` | `false` | Needs `station` and `publish.socket`. Not before P2, and where the Gateway shares a uid with another station's owner, not before each station runs as its own user (#95, #99). |
 | `publish.socket`, `publish.uid` | none, this process's uid | The station's control socket and the uid that must own it. |
