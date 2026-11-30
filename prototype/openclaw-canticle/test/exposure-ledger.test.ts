@@ -615,13 +615,26 @@ for (const [name, patch] of afterRename) {
       assert.throws(() => ledger.rowsFor(A), /ledger_not_durable/);
       assert.throws(() => ledger.pending(A), /ledger_not_durable/);
       assert.equal(ledger.durable, false);
+      assert.throws(() => ledger.assertReleasable(`canticle-claim:${"0".repeat(8)}-0000-0000-0000-${"0".repeat(12)}`), /ledger_not_durable/,
+        "payload release must refuse while the ledger is not durable");
       assert.deepEqual(open(root).rowsFor(A).map((x) => x.tool_call_id), ["call-1"]);
       // (c) reload reconciles from disk; then the first row is there and new claims work.
       ledger.reload();
       assert.equal(ledger.durable, true);
       assert.deepEqual(ledger.rowsFor(A).map((x) => x.tool_call_id), ["call-1"]);
-      await ledger.claim(request({ toolCallId: "call-3" }, [3]), now);
+      // The rejected claim's row is on disk, but its caller was told it failed and holds no result: never releasable.
+      const rejected = ledger.rowsFor(A)[0]!.claim_id;
+      assert.throws(() => ledger.assertReleasable(rejected), /claim_not_acknowledged/, "a rejected claim's row became releasable");
+      const { claimId } = await ledger.claim(request({ capId: "cap-2", toolCallId: "call-3" }, [3]), now);
+      ledger.assertReleasable(claimId); // control: a claim this instance committed and resolved
+      assert.throws(() => open(root).assertReleasable(claimId), /claim_not_acknowledged/, "a successor instance released a row it never claimed");
       assert.deepEqual(open(root).rowsFor(A).map((x) => x.tool_call_id), ["call-1", "call-3"]);
+      // When its capability dies, the rejected claim's row closes unoffered; the live claim is untouched.
+      ledger.endCapability("cap-1", now + 30);
+      assert.deepEqual(open(root).rowsFor(A).map((x) => [x.tool_call_id, x.status, x.offered_at]),
+        [["call-1", "abandoned_unoffered", null], ["call-3", "claimed", null]]);
+      assert.throws(() => ledger.assertReleasable(rejected), /claim_not_acknowledged/);
+      ledger.assertReleasable(claimId);
     } finally { removeDir(root); }
   });
 }
@@ -636,6 +649,18 @@ test("fail-stop: a reload that cannot read the file keeps the instance stopped",
     assert.throws(() => ledger.reload(), /invalid canticle exposure ledger/);
     assert.equal(ledger.durable, false);
     await assert.rejects(ledger.claim(request({ toolCallId: "call-2" }, [2]), now), /ledger_not_durable/);
+  } finally { removeDir(root); }
+});
+
+test("release: only a claim this instance committed, while every row of it is still claimed", async () => {
+  const root = tempDir();
+  try {
+    const ledger = open(root);
+    const { claimId } = await ledger.claim(request(), now);
+    ledger.assertReleasable(claimId);
+    assert.throws(() => ledger.assertReleasable("canticle-claim:not-one-of-ours"), /claim_not_acknowledged/);
+    ledger.reset(A, now + 1);
+    assert.throws(() => ledger.assertReleasable(claimId), /claim_closed/, "an orphaned claim was released");
   } finally { removeDir(root); }
 });
 
