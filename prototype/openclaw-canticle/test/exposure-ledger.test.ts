@@ -664,6 +664,32 @@ test("release: only a claim this instance committed, while every row of it is st
   } finally { removeDir(root); }
 });
 
+// 🌿's review of bc#212 at c4f07e59 (B4): a claim acknowledged before the stop must not be releasable after reload. If
+// the stopping write was a capability death or a reset whose rename never landed, the reloaded file still says
+// claimed; the death or reset must be re-issued, and until then nothing of the old acknowledgements may release.
+const renameNotLanded = { renameSync: (): void => { throw errno("EIO"); } };
+const stoppingWrites: [string, (l: ExposureLedger) => void, string][] = [
+  ["a capability death", (l) => l.endCapability("cap-1", now + 10), "abandoned_unoffered"],
+  ["a reset", (l) => l.reset(A, now + 10), "orphaned_incarnation"],
+];
+for (const [name, stop, closed] of stoppingWrites) {
+  test(`B4 ${name} that never landed: after reload, a claim acknowledged before the stop is not releasable`, async () => {
+    const root = tempDir();
+    try {
+      const ledger = open(root);
+      const { claimId } = await ledger.claim(request(), now);
+      ledger.assertReleasable(claimId); // precondition: acknowledged before the stop
+      assert.throws(() => patchFs(renameNotLanded, () => stop(ledger)), /ledger_not_durable/);
+      ledger.reload();
+      assert.deepEqual(ledger.rowsFor(A).map((x) => x.status), ["claimed", "claimed"], "precondition: the stopping write did not land");
+      assert.throws(() => ledger.assertReleasable(claimId), /claim_not_acknowledged/, `released after ${name} the disk never got`);
+      // The ledger does not replay it: re-issued after reload, it lands, and the rows close.
+      stop(ledger);
+      assert.deepEqual(open(root).rowsFor(A).map((x) => x.status), [closed, closed]);
+    } finally { removeDir(root); }
+  });
+}
+
 test("fail-stop control: a write that fails before the rename leaves the instance usable", async () => {
   const root = tempDir();
   try {
