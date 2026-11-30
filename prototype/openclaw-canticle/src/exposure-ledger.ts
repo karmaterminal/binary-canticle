@@ -4,10 +4,12 @@
 // layer. Offered and seen are host settlement (S5), echoed is a later model action's ack (S3, token-only), and nothing
 // here writes them. Field names follow frond-ear's custody columns (claimed/offered/echoed, boundaries with `*_known`
 // flags) so the two seats' receipts compare row for row; frond-ear has no model-seen column, so `seen_*` is new.
-// Rows keep hashes and provenance only, never payload bytes. Nothing calls this yet: S2 wires it to canticle_listen.
+// Rows keep hashes and provenance only, never payload bytes: a source is checked strictly, then stored as a projection.
+// Nothing calls this yet: S2 wires it to canticle_listen.
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { PayloadSource } from "./exposure.ts";
+import { RUN, STATION_NAME, type Tuple, idemOf, isStationName, isStreamName } from "./records.ts";
 import { readJson, writeJsonAtomic } from "./store.ts";
 
 /** The RFC-0002 §0.5 layer this row has a receipt for. A claim is durable_queued; S1 writes no other. */
@@ -94,24 +96,129 @@ const orNull = (v: unknown, ok: (x: unknown) => boolean): boolean => v === null 
 const isFlag = (v: unknown): boolean => v === 0 || v === 1;
 const isText = (v: unknown): boolean => typeof v === "string" && v.length <= ID_MAX;
 
-function validSource(s: unknown): s is PayloadSource {
-  return isObj(s) && isId(s.idem) && typeof s.renderedSha256 === "string" && HEX64.test(s.renderedSha256) &&
-    isObj(s.receiver) && isId(s.receiver.run);
+const isHex64 = (v: unknown): boolean => typeof v === "string" && HEX64.test(v);
+const isBool = (v: unknown): boolean => typeof v === "boolean";
+const isToken = (v: unknown): boolean => typeof v === "string" && STATION_NAME.test(v);
+
+// A source's exact shape. Every object level names its fields; any other key, at any depth, is refused by its path,
+// so a source carrying payload text is loud rather than stored. A refusal names keys, never values.
+type Check = (v: unknown, path: string) => string | null;
+const at = (path: string, key: string): string => {
+  const name = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(key) ? key : "<unprintable>";
+  return path ? `${path}.${name}` : name;
+};
+const leaf = (ok: (v: unknown) => boolean): Check => (v, path) => (ok(v) ? null : `bad field ${path}`);
+const nullable = (check: Check): Check => (v, path) => (v === null ? null : check(v, path));
+function shape(fields: Record<string, Check>): Check {
+  return (v, path) => {
+    if (!isObj(v)) return `bad field ${path || "source"}`;
+    for (const key of Object.keys(v)) if (!Object.hasOwn(fields, key)) return `unknown field ${at(path, key)}`;
+    for (const [key, check] of Object.entries(fields)) {
+      if (!Object.hasOwn(v, key)) return `missing field ${at(path, key)}`;
+      const reason = check(v[key], at(path, key));
+      if (reason !== null) return reason;
+    }
+    return null;
+  };
+}
+const TUPLE = shape({
+  key_id: leaf((v) => typeof v === "string" && /^[0-9a-f]{16}$/.test(v)),
+  epoch: leaf(isTime),
+  stream_id: leaf(isTime),
+  seq: leaf((v) => isTime(v) || (typeof v === "string" && /^\d{1,20}$/.test(v))),
+});
+const SOURCE = shape({
+  item: TUPLE,
+  idem: leaf(isId),
+  root: nullable(TUPLE),
+  hop: leaf(isTime),
+  class: leaf(isToken),
+  scope: nullable(leaf(isToken)),
+  lens: nullable(leaf((v) => isTime(v) && v >= 0 && v <= 65535)),
+  station: leaf(isStationName),
+  principal: nullable(leaf(isText)),
+  stream: leaf(isStreamName),
+  stateKey: nullable(leaf(isText)),
+  flags: shape({ refresh: leaf(isBool), wake_derived: nullable(leaf(isBool)), exercise: leaf(isBool) }),
+  times: shape({
+    issued_at: leaf(isTime), expires_at: leaf(isTime), received_at: nullable(leaf(isTime)),
+    heard_at: leaf(isTime), offset_ms: leaf(isTime), local_expiry_at: leaf(isTime),
+  }),
+  sourceBody: nullable(shape({
+    ctype: leaf((v) => isText(v) || (isTime(v) && v >= 0 && v <= 0xffff)),
+    size: leaf(isTime), sha256: leaf(isHex64), textSha256: nullable(leaf(isHex64)),
+  })),
+  bodyRef: nullable(shape({ url: leaf((v) => typeof v === "string" && v.length <= 2048), sha256: leaf(isHex64), size: leaf(isTime) })),
+  renderedSha256: leaf(isHex64),
+  renderedBytes: leaf(isTime),
+  receiver: shape({
+    run: leaf((v) => typeof v === "string" && RUN.test(v)),
+    source: leaf((v) => v === "live" || v === "snapshot"),
+    journalSequence: nullable(leaf(isTime)),
+    recordSequence: nullable(leaf(isTime)),
+  }),
+});
+
+/** Why `s` is not exactly a PayloadSource, or null when it is. */
+export function sourceRefusal(s: unknown): string | null {
+  const reason = SOURCE(s, "");
+  if (reason !== null) return reason;
+  const { item, idem } = s as PayloadSource;
+  return idem === idemOf(item.key_id, item.epoch, item.stream_id, item.seq) ? null : "bad field idem";
 }
 
-function validClaim(r: ClaimRequest): boolean {
-  if (!isObj(r) || ![r.sessionKey, r.sessionId, r.lifecycleRevision, r.capId, r.runId, r.toolCallId].every(isId) ||
-    typeof r.resultSha256 !== "string" || !HEX64.test(r.resultSha256) || !isTime(r.resultBytes) || r.resultBytes < 0 ||
-    !Array.isArray(r.sources) || r.sources.length === 0 || r.sources.length > ROW_MAX || !r.sources.every(validSource)) {
-    return false;
+const tuple = (t: Tuple): Tuple => ({ key_id: t.key_id, epoch: t.epoch, stream_id: t.stream_id, seq: t.seq });
+
+/** A fresh PayloadSource built field by field from the allowlist. What a row stores is this, never the caller's
+ * object, so no field outside the list can reach the ledger whatever the caller passed. */
+export function projectSource(s: PayloadSource): PayloadSource {
+  const b = s.sourceBody, ref = s.bodyRef;
+  return {
+    item: tuple(s.item),
+    idem: s.idem,
+    root: s.root === null ? null : tuple(s.root),
+    hop: s.hop,
+    class: s.class,
+    scope: s.scope,
+    lens: s.lens,
+    station: s.station,
+    principal: s.principal,
+    stream: s.stream,
+    stateKey: s.stateKey,
+    flags: { refresh: s.flags.refresh, wake_derived: s.flags.wake_derived, exercise: s.flags.exercise },
+    times: {
+      issued_at: s.times.issued_at, expires_at: s.times.expires_at, received_at: s.times.received_at,
+      heard_at: s.times.heard_at, offset_ms: s.times.offset_ms, local_expiry_at: s.times.local_expiry_at,
+    },
+    sourceBody: b === null ? null : { ctype: b.ctype, size: b.size, sha256: b.sha256, textSha256: b.textSha256 },
+    bodyRef: ref === null ? null : { url: ref.url, sha256: ref.sha256, size: ref.size },
+    renderedSha256: s.renderedSha256,
+    renderedBytes: s.renderedBytes,
+    receiver: {
+      run: s.receiver.run, source: s.receiver.source,
+      journalSequence: s.receiver.journalSequence, recordSequence: s.receiver.recordSequence,
+    },
+  };
+}
+
+/** Why a claim is refused, or null. Each source is checked strictly as passed, then again as projected. */
+function claimRefusal(r: ClaimRequest): string | null {
+  if (!isObj(r) || ![r.sessionKey, r.sessionId, r.lifecycleRevision, r.capId, r.runId, r.toolCallId].every(isId)) {
+    return "not bound to a full reader generation";
   }
-  return new Set(r.sources.map((s) => s.idem)).size === r.sources.length;
+  if (!isHex64(r.resultSha256) || !isTime(r.resultBytes) || r.resultBytes < 0) return "bad result hash";
+  if (!Array.isArray(r.sources) || r.sources.length === 0 || r.sources.length > ROW_MAX) return "no sources";
+  for (const s of r.sources) {
+    const reason = sourceRefusal(s);
+    if (reason !== null) return reason;
+  }
+  return new Set(r.sources.map((s) => s.idem)).size === r.sources.length ? null : "duplicate item";
 }
 
 function validRow(r: unknown): r is ExposureRow {
   if (!isObj(r) || Object.keys(r).sort().join("\0") !== ROW_FIELDS.join("\0")) return false;
   return [r.claim_id, r.session_key, r.session_id, r.lifecycle_revision, r.cap_id, r.run_id, r.tool_call_id, r.receiver_run, r.idem].every(isId) &&
-    validSource(r.source) && r.source.idem === r.idem && r.source.receiver.run === r.receiver_run &&
+    sourceRefusal(r.source) === null && (r.source as PayloadSource).idem === r.idem && (r.source as PayloadSource).receiver.run === r.receiver_run &&
     typeof r.result_sha256 === "string" && HEX64.test(r.result_sha256) && isTime(r.result_bytes) &&
     typeof r.status === "string" && STATUSES.includes(r.status) &&
     orNull(r.orphaned_at, isTime) && orNull(r.abandoned_at, isTime) &&
@@ -172,10 +279,14 @@ export class ExposureLedger {
   /** Fence one result's items as pending. Resolves only once every row is on disk; a failed write rejects and keeps
    * nothing. The rows record the claim alone: no offer, model input or echo is implied. */
   async claim(r: ClaimRequest, now: number): Promise<{ claimId: string }> {
-    if (!validClaim(r) || !isTime(now)) throw new Error("canticle exposure claim is not bound to a full reader generation");
+    const refusal = isTime(now) ? claimRefusal(r) : "bad clock";
+    if (refusal !== null) throw new Error(`canticle exposure claim refused: ${refusal}`);
+    const sources = r.sources.map(projectSource);
+    const again = sources.map(sourceRefusal).find((x) => x !== null);
+    if (again !== undefined) throw new Error(`canticle exposure claim refused: ${again}`);
     if (this.data.rows.length + r.sources.length > ROW_MAX) throw new Error("canticle exposure ledger is full");
     const claimId = `canticle-claim:${randomUUID()}`;
-    const rows = r.sources.map((s): ExposureRow => ({
+    const rows = sources.map((s): ExposureRow => ({
       claim_id: claimId,
       session_key: r.sessionKey,
       session_id: r.sessionId,
@@ -185,7 +296,7 @@ export class ExposureLedger {
       tool_call_id: r.toolCallId,
       receiver_run: s.receiver.run,
       idem: s.idem,
-      source: structuredClone(s),
+      source: s,
       result_sha256: r.resultSha256,
       result_bytes: r.resultBytes,
       status: "claimed",

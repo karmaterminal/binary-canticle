@@ -327,17 +327,24 @@ test("forged source: an added text/body/payload field, top-level or nested, is r
     const good = source(1);
     await ledger.claim(request({ sources: [good.source] }), now);
     const before = readFileSync(ledgerFile(root));
+    const outcomes: [string, string][] = [];
     for (const [path, forged] of forgeries(good.source)) {
-      await assert.rejects(ledger.claim(request({ toolCallId: `forged-${path}`, sources: [forged] }), now), (e: Error) => {
-        assert.match(e.message, new RegExp(`unknown field ${path.replace(".", "\\.")}$`), `refusal does not name ${path}`);
-        assert.equal(e.message.includes(MARKER), false);
-        return true;
-      });
+      try {
+        await ledger.claim(request({ toolCallId: `forged-${path}`, sources: [forged] }), now);
+        outcomes.push([path, "accepted"]);
+      } catch (e) {
+        outcomes.push([path, (e as Error).message]);
+      }
     }
+    // The disk first, so a build that stores forged fields fails here on the bytes themselves.
     const bytes = readFileSync(ledgerFile(root));
     assert.equal(occurrences(bytes, MARKER), 0, "forged payload bytes reached the ledger file");
     assert.equal(occurrences(bytes, good.source.renderedSha256), 1, "positive control: the scan finds the real row's hash");
     assert.deepEqual(bytes, before, "a refused claim rewrote the ledger");
+    for (const [path, message] of outcomes) {
+      assert.equal(message.includes(MARKER), false);
+      assert.match(message, new RegExp(`unknown field ${path.replace(".", "\\.")}$`), `refusal does not name ${path}`);
+    }
     assert.deepEqual(open(root).rowsFor(A).map((x) => x.tool_call_id), ["call-1"]);
   } finally { removeDir(root); }
 });
