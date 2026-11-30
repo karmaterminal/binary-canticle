@@ -393,10 +393,10 @@ test("forged source: load refuses a ledger whose stored source carries an extra 
 // store's own `writeSync`/`fsyncSync` with no seam in the code. A claim writes synchronously, so the patch is held
 // only while claim() runs up to its returned promise.
 const fsCjs = createRequire(import.meta.url)("node:fs") as typeof import("node:fs");
-const realWrite = fsCjs.writeSync, realFsync = fsCjs.fsyncSync;
-function patchFs<T>(patch: { writeSync?: unknown; fsyncSync?: unknown }, run: () => T): T {
+const realWrite = fsCjs.writeSync, realFsync = fsCjs.fsyncSync, realRename = fsCjs.renameSync;
+function patchFs<T>(patch: { writeSync?: unknown; fsyncSync?: unknown; renameSync?: unknown }, run: () => T): T {
   Object.assign(fsCjs, patch); syncBuiltinESMExports();
-  try { return run(); } finally { Object.assign(fsCjs, { writeSync: realWrite, fsyncSync: realFsync }); syncBuiltinESMExports(); }
+  try { return run(); } finally { Object.assign(fsCjs, { writeSync: realWrite, fsyncSync: realFsync, renameSync: realRename }); syncBuiltinESMExports(); }
 }
 const errno = (code: string): Error => Object.assign(new Error(`${code}: simulated`), { code });
 
@@ -581,5 +581,72 @@ test("N5 a corrupt ledger file is refused as invalid without quoting its bytes",
     writeFileSync(ledgerFile(root), `{"v":1,"binding":"rune","rows":[${MARKER}`);
     assert.throws(() => open(root), (e: Error) => e.message === "invalid canticle exposure ledger" && !String(e.cause ?? "").includes(MARKER) &&
       !String(e.stack).includes(MARKER));
+  } finally { removeDir(root); }
+});
+
+// 🪨's review of bc#212 at 2c943025: a failure once the rename has started (the rename itself, or the directory fsync
+// after it) leaves the outcome unknown: the file may already hold the new rows while memory does not. The instance
+// must stop (ledger_not_durable) until it reloads from disk, so a later write cannot replace a row a reader saw.
+const afterRename: [string, () => unknown][] = [
+  ["directory fsync EIO after the rename", () => {
+    let calls = 0;
+    return { fsyncSync: (fd: number): void => { calls += 1; if (calls === 2) throw errno("EIO"); realFsync(fd); } };
+  }],
+  ["the rename itself fails after renaming", () => ({
+    renameSync: (from: string, to: string): void => { realRename(from, to); throw errno("EIO"); },
+  })],
+];
+for (const [name, patch] of afterRename) {
+  test(`fail-stop (${name}): the instance refuses every mutation and read until it reloads; no row is lost`, async () => {
+    const root = tempDir();
+    try {
+      const ledger = open(root);
+      // (a) the claim rejects, but its rows may be on disk.
+      const first = await outcome(patchFs(patch() as never, () => ledger.claim(request({}, [1]), now)));
+      assert.notEqual(first, "resolved");
+      assert.deepEqual(open(root).rowsFor(A).map((x) => x.tool_call_id), ["call-1"], "precondition: the rename landed");
+      // (b) the same instance takes no further write, and the file keeps the first claim's row. The disk first.
+      const second = await outcome(ledger.claim(request({ toolCallId: "call-2" }, [2]), now));
+      assert.deepEqual(open(root).rowsFor(A).map((x) => x.tool_call_id), ["call-1"], "a write after the unknown outcome lost the row");
+      assert.match(first, /ledger_not_durable/);
+      assert.match(second, /ledger_not_durable/);
+      assert.throws(() => ledger.reset(A, now + 1), /ledger_not_durable/);
+      assert.throws(() => ledger.endCapability("cap-1", now + 1), /ledger_not_durable/);
+      assert.throws(() => ledger.rowsFor(A), /ledger_not_durable/);
+      assert.throws(() => ledger.pending(A), /ledger_not_durable/);
+      assert.equal(ledger.durable, false);
+      assert.deepEqual(open(root).rowsFor(A).map((x) => x.tool_call_id), ["call-1"]);
+      // (c) reload reconciles from disk; then the first row is there and new claims work.
+      ledger.reload();
+      assert.equal(ledger.durable, true);
+      assert.deepEqual(ledger.rowsFor(A).map((x) => x.tool_call_id), ["call-1"]);
+      await ledger.claim(request({ toolCallId: "call-3" }, [3]), now);
+      assert.deepEqual(open(root).rowsFor(A).map((x) => x.tool_call_id), ["call-1", "call-3"]);
+    } finally { removeDir(root); }
+  });
+}
+
+test("fail-stop: a reload that cannot read the file keeps the instance stopped", async () => {
+  const root = tempDir();
+  try {
+    const ledger = open(root);
+    let calls = 0;
+    await outcome(patchFs({ fsyncSync: (fd: number): void => { calls += 1; if (calls === 2) throw errno("EIO"); realFsync(fd); } }, () => ledger.claim(request({}, [1]), now)));
+    writeFileSync(ledgerFile(root), "{not json");
+    assert.throws(() => ledger.reload(), /invalid canticle exposure ledger/);
+    assert.equal(ledger.durable, false);
+    await assert.rejects(ledger.claim(request({ toolCallId: "call-2" }, [2]), now), /ledger_not_durable/);
+  } finally { removeDir(root); }
+});
+
+test("fail-stop control: a write that fails before the rename leaves the instance usable", async () => {
+  const root = tempDir();
+  try {
+    const ledger = open(root);
+    await ledger.claim(request({}, [1]), now);
+    assert.notEqual(await outcome(patchFs({ writeSync: limitedWriter(100, 1, "enospc") }, () => ledger.claim(request({ toolCallId: "call-2" }, [2]), now))), "resolved");
+    assert.equal(ledger.durable, true);
+    await ledger.claim(request({ toolCallId: "call-3" }, [3]), now);
+    assert.deepEqual(open(root).rowsFor(A).map((x) => x.tool_call_id), ["call-1", "call-3"]);
   } finally { removeDir(root); }
 });
