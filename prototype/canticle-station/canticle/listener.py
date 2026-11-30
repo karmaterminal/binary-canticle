@@ -8,8 +8,9 @@ With ``state_path`` set, the safety state that must survive a restart (epoch
 maxima, dedup digests, sticky PLUCKs, supersession high-water marks; §5.2, §7.4,
 §7.7, §7.8) is written atomically after every change and loaded at start. Each
 key's beacon mark and δ̂ samples (#175) are kept too, with one exception to "every
-change": a lowered δ̂ is saved at once, but a moved mark only within MARK_SAVE_MS
-(plus one tick), so a crash can let the last window's beacons be heard again.
+change": a changed δ̂ is saved at once, but a moved mark only within MARK_SAVE_MS
+(plus one tick) or MARK_SAVE_BEACONS beacons, whichever comes first, so a crash can
+let fewer than MARK_SAVE_BEACONS of the last beacons be heard again.
 
 ``receptor_mode=True`` is the BC-2 behaviour the record v1 emitter needs
 (``records.py``, RFC §14.18.3): it reports the outcomes this listener is otherwise
@@ -41,6 +42,10 @@ LIVE_STATE = CLASS_BY_NAME["live-state"].code
 STATE_VERSION = 4  # 2: dedup rows carry (expires_at, scope) for the §9.7 PLUCK check (#60); 3: marks carry their class
 # (§23.2 q21); 4: each key's beacon mark and δ̂ samples (#175)
 MARK_SAVE_MS = 10_000  # how long a beacon mark may go unsaved: after a crash, beacons this recent can be heard again (#175)
+# ... and how far: a mark MARK_SAVE_BEACONS ahead of its saved value is saved before the next datagram. It must stay
+# under OFFSET_SAMPLES, so the beacons a crash can lose never replace every kept δ̂ sample (#175: at a 500 ms period
+# 10 s alone held 20). 8 leaves at least half the samples honest, and one save per 8 beacons of the fastest key.
+MARK_SAVE_BEACONS = 8
 
 
 def _mark_factor(c) -> int:
@@ -207,8 +212,10 @@ class Listener:
         if max_skew_ms is not None and max_skew_ms < 0:
             raise ValueError("max_skew_ms must be at least 0")
         self.max_skew_ms = max_skew_ms
-        # Beacon marks as last saved, and when (#175): tick() saves a mark that has moved after MARK_SAVE_MS.
-        self._marks_saved: dict[bytes, int] = {}
+        # Beacon marks as last saved, (epoch, bseq) per key, and when (#175): tick() saves a mark that has moved after
+        # MARK_SAVE_MS, and _beacon() one MARK_SAVE_BEACONS ahead (_mark_due: a receptor saves before the next datagram).
+        self._marks_saved: dict[bytes, tuple] = {}
+        self._mark_due = False
         self._now_seen = self._marks_saved_at = 0
         # True when the state file predates version 4: no beacon marks or δ̂ were kept, so until this
         # listener hears its stations again it is as exposed to an old beacon as a first join (#175).
@@ -286,6 +293,9 @@ class Listener:
             self.last_dedup = "duplicate"
             return events  # older or repeated beacon
         st.bseq = b.bseq
+        saved_epoch, saved_bseq = self._marks_saved.get(f.key_id, (None, 0))
+        if b.bseq - (saved_bseq if saved_epoch == b.epoch else 0) >= MARK_SAVE_BEACONS:
+            self._dirty = self._mark_due = True  # the count bound (#175): saved before the next datagram
         floor = st.offset_ms if st.offsets else None
         st.offsets.append(now_ms - b.wallclock)
         if st.offset_ms != floor:
@@ -710,7 +720,7 @@ class Listener:
         events.extend(self._release_held(now_ms))
         self._now_seen = now_ms
         if now_ms - self._marks_saved_at >= MARK_SAVE_MS and any(
-                s.bseq != self._marks_saved.get(k) for k, s in self.stations.items()):
+                (s.epoch_hwm, s.bseq) != self._marks_saved.get(k) for k, s in self.stations.items()):
             self._dirty = True
         if self.autosave:
             self._save_if_dirty()
@@ -740,8 +750,9 @@ class Listener:
             state["receptor"] = self.extra_state()
         atomic_write_json(self.state_path, state)
         self._dirty = False
-        self._marks_saved = {k: s.bseq for k, s in self.stations.items()}
+        self._marks_saved = {k: (s.epoch_hwm, s.bseq) for k, s in self.stations.items()}
         self._marks_saved_at = self._now_seen
+        self._mark_due = False
 
     def _load(self, path) -> None:
         with open(path) as f:
@@ -759,7 +770,7 @@ class Listener:
             if epoch == st.epoch_hwm:  # a mark of an older epoch says nothing about this one
                 st.bseq = bseq
                 st.offsets.extend(offsets[-OFFSET_SAMPLES:])
-        self._marks_saved = {k: s.bseq for k, s in self.stations.items()}
+        self._marks_saved = {k: (s.epoch_hwm, s.bseq) for k, s in self.stations.items()}
         for row in state["dedup"]:
             # version 1 rows have no (expires_at, scope): those targets skip the §9.7 PLUCK check
             kid_hex, epoch, stream, seq, digest, retain = row[:6]

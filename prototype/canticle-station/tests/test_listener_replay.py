@@ -7,6 +7,7 @@ from pathlib import Path
 
 from canticle import wire
 from canticle import listener
+from canticle.ids import stream_id
 from canticle.listener import Listener
 from canticle.station import Station, StreamConfig
 
@@ -168,6 +169,74 @@ class RestartReplayTest(unittest.TestCase):
         self.assertEqual(fresh.current[ident].local_expiry, T0 + 60_000)
         self.assertIn("expired", [e.kind for e in fresh.tick(T0 + 61_000)])
 
+    def worst_crash(self, period_ms, run_ms=40_000, poll_ms=50, tick_ms=250):
+        """Run a station at ``period_ms`` into a listener that saves, polling every ``poll_ms`` and ticking every
+        ``tick_ms`` (the daemon's TICK_MS). Return the moment with the most beacons heard since the state file was
+        last written, the file as it was then, those beacons, and the number of writes and beacons in the run."""
+        st = Station(SK, [StreamConfig("chatter"), StreamConfig("root", cls="root")], epoch=1,
+                     rng=random.Random(1), now_ms=T0, beacon_period_ms=period_ms)
+        self.path = self.path.with_name(f"run-{period_ms}-{run_ms}.json")   # each run starts with no state
+        lst = self.listener()
+        on_disk, window, worst = None, [], (-1, None, None, [])
+        writes = beacons = 0
+        def check(t):
+            nonlocal on_disk, window, worst, writes
+            now = self.path.read_bytes() if self.path.exists() else None
+            if now != on_disk:
+                writes += 1
+                on_disk, window = now, []
+            elif len(window) > len(worst[3]):
+                worst = (len(window), t, on_disk, list(window))
+        for t in range(T0, T0 + run_ms, tick_ms):
+            for u in range(t, t + tick_ms, poll_ms):
+                for f in st.poll(u):
+                    lst.hear(f, u)
+                    if kind(lst, f, u) == wire.KIND_BEACON and lst.last_dedup == "first":
+                        window.append(f)
+                        beacons += 1
+                    check(u)
+            lst.tick(t + tick_ms - 1)
+            check(t + tick_ms - 1)
+        return worst, writes, beacons
+
+    def crash_and_replay(self, period_ms):
+        """Crash at the worst moment of ``worst_crash``, restart from the file as it was, and play the beacons it
+        lost plus an item sung at the crash and captured, all an hour later. Returns (lost beacons, kinds, δ̂)."""
+        (n, t, state, lost), _, _ = self.worst_crash(period_ms)
+        self.path.write_bytes(state)                              # the crash: what was on disk then
+        fresh = self.listener()
+        captured = wire.encode_item(SK, wire.Item(epoch=1, stream=stream_id("chatter"), seq=10_000, issued_at=t,
+                                                  expires_at=t + 60_000, cls=1, ctype=1, scope=1, body=b"captured"))
+        kinds = [e.kind for f in lost + [captured] for e in fresh.hear(f, t + HOUR)]
+        return n, kinds, fresh.stations[SK_ID()].offset_ms
+
+    def test_a_crash_at_a_short_beacon_period_cannot_roll_the_floor_out(self):
+        """§8.3 allows a 500 ms period. With a mark saved only every MARK_SAVE_MS, a crash just before a save loses
+        16 or more beacons, and played back an hour later they replace every kept δ̂ sample: a captured item then
+        lands as fresh. Bounding the unsaved beacons by count as well (MARK_SAVE_BEACONS < 16) keeps an honest
+        sample in the window."""
+        n, kinds, offset = self.crash_and_replay(500)
+        self.assertLess(n, listener.OFFSET_SAMPLES)
+        self.assertNotIn("item", kinds)
+        self.assertEqual(offset, 0)
+
+    def test_a_crash_at_longer_beacon_periods_cannot_roll_the_floor_out(self):
+        for period in (1_000, 625):
+            with self.subTest(period=period):
+                n, kinds, offset = self.crash_and_replay(period)
+                self.assertNotIn("item", kinds)
+                self.assertEqual(offset, 0)
+
+    def test_marks_are_not_saved_on_every_beacon(self):
+        """The count bound costs one save per MARK_SAVE_BEACONS advances of a key's mark, not one per beacon."""
+        for period in (500, 1_000):
+            with self.subTest(period=period):
+                (n, _, _, _), writes, beacons = self.worst_crash(period, run_ms=60_000)
+                k = getattr(listener, "MARK_SAVE_BEACONS", 16)
+                self.assertLessEqual(n, k - 1)                     # never K unsaved beacons ...
+                self.assertLessEqual(writes, beacons // k + 60_000 // listener.MARK_SAVE_MS + 2)   # ... nor a save each
+                self.assertLess(writes, beacons / 2)
+
     def test_a_state_file_without_marks_still_loads_and_says_so(self):
         lst = self.listener()
         self.heard_then_quiet(lst, self.st.poll(T0), T0)
@@ -213,6 +282,37 @@ class SkewBoundTest(unittest.TestCase):
     def test_a_negative_bound_is_refused(self):
         with self.assertRaises(ValueError):
             Listener(self.manifest, ephemeral=True, max_skew_ms=-1)
+
+
+class ReceptorBatchTest(unittest.TestCase):
+    """The count bound holds on the receptor's group-commit path (records.py hear_all) too: a batch carrying more
+    than MARK_SAVE_BEACONS beacons of one key saves the mark inside the batch, not only at its end."""
+
+    def test_a_batch_of_beacons_saves_the_mark_every_k(self):
+        from unittest import mock
+        from canticle.records import Emitter, Receptor
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        _, eph = setup()
+        lst = Listener(eph.manifest, state_path=Path(d.name) / "listener.json", receptor_mode=True)
+        r = Receptor(lst, Emitter(), bind="127.0.0.1:9", now_ms=T0)
+        r.start(T0)
+        saved = []
+        real = listener.atomic_write_json
+        def spy(path, state):
+            saved.extend(m[1] for m in state.get("beacons", {}).values())
+            return real(path, state)
+        batch = [(wire.encode_beacon(SK, wire.Beacon(epoch=1, bseq=n, wallclock=T0 + n, next_beacon_ms=500,
+                                                     profile="canticle-regulation/1", streams=(), b_station=16_000)),
+                  T0 + n) for n in range(1, 21)]
+        with mock.patch.object(listener, "atomic_write_json", spy):
+            r.hear_all(batch, T0 + 20)
+        k = listener.MARK_SAVE_BEACONS
+        marks = saved + [lst.stations[SK_ID()].bseq]            # what was saved, then where the mark is now
+        self.assertEqual(marks[-1], 20)
+        self.assertLessEqual(max(b - a for a, b in zip([0] + marks, marks)), k)   # never K past the saved mark
+        self.assertLess(marks[-1] - saved[-1], k)               # the rest waits for MARK_SAVE_MS, under K
+        self.assertLess(len(saved), 20 // 2)                    # and not a save per beacon
 
 
 class OffsetRiseTest(unittest.TestCase):
