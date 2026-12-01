@@ -530,7 +530,7 @@ test("negative: a ledger stopped (ledger_not_durable) → refused, nothing relea
         const [row] = rows(env);
         env.writes.fail = () => new WriteOutcomeUnknown("rename failed");
         await assert.rejects(env.ledger().claim({
-          sessionKey: DISCORD, sessionId: "s-1", lifecycleRevision: "r-1", capId: "cap-x", runId: "run-x", toolCallId: "call-x",
+          sessionKey: DISCORD, sessionId: "s-1", lifecycleRevision: "r-1", capId: "cap-x", runId: "run-x", toolCallId: "call-x", nonceSha256: "11".repeat(32),
           resultSha256: "00".repeat(32), resultBytes: 0, sources: [{ ...(row as ExposureRow).source, sourceBody: null, bodyRef: null } as never],
         }, env.clock.t), /ledger_not_durable/);
       },

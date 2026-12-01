@@ -1,7 +1,9 @@
 // The model-callable tools: names, parameter schemas and descriptions. Every tool is optional (an agent gets it only
 // through `tools.allow`), and each one acts on the binding of the plugin instance that registered it, never on
-// another. The publish tools are not offered at all unless publishing is enabled, nor to sub-agents (§15.5). A
-// refusal is a failed result (`details.ok: false`) whose text says what was refused and that nothing changed.
+// another. The publish tools are not offered at all unless publishing is enabled, nor to sub-agents (§15.5).
+// canticle_ack (bc#161 S3) is offered only to a call that carries the host's continuing-reader capability, so without
+// one the offered tools are exactly today's. A refusal is a failed result (`details.ok: false`) whose text says what
+// was refused and that nothing changed.
 
 import type { Binding, Caller, Result } from "./binding.ts";
 import type { Obj } from "./records.ts";
@@ -9,12 +11,15 @@ import type { Discoverer } from "./discover.ts";
 
 export const READ_TOOLS = ["canticle_listen", "canticle_status", "canticle_mute", "canticle_discover"] as const;
 export const PUBLISH_TOOLS = ["canticle_sing", "canticle_hush", "canticle_outbox"] as const;
-export const TOOL_NAMES = [...READ_TOOLS, ...PUBLISH_TOOLS] as const;
+/** Offered only with the host's continuing-reader capability (bc#161 S3). */
+export const CONTINUING_TOOLS = ["canticle_ack"] as const;
+export const TOOL_NAMES = [...READ_TOOLS, ...PUBLISH_TOOLS, ...CONTINUING_TOOLS] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
 /** What a tool factory receives from OpenClaw (the fields this plugin reads). `continuingReader` is the host-minted
  * canticle.continuing-reader/1 capability for one elected work-wake run (bc#161; minted by the host in S4, consumed
- * by canticle_listen only, read as unknown until src/continuing-reader.ts has checked it). */
+ * by canticle_listen, and by canticle_ack (S3) to bind an ack to it; read as unknown until src/continuing-reader.ts
+ * has checked it). */
 export type ToolContext = { sessionKey?: string; sessionId?: string; agentId?: string; lifecycleRevision?: string; continuingReader?: unknown };
 
 export type Tool = {
@@ -136,6 +141,27 @@ const DEFS: Record<ToolName, { label: string; description: string; parameters: O
       properties: { item: { ...STRING, description: "An outbox row id from canticle_sing or canticle_outbox." } },
     },
   },
+  canticle_ack: {
+    label: "Canticle ack",
+    description:
+      "Acknowledge one item a continuing-reader canticle_listen result released to this run, after reading it: give " +
+      "that result's nonce and the item's idem and renderedSha256 exactly as its ack lines show them. It records one " +
+      "token receipt for the result: that a later call named this token, not that the item was in model input, read " +
+      "or understood. Needs a capability naming canticle_ack. Refused for another session, generation, capability or " +
+      "run, a wrong or guessed nonce, item or " +
+      "hash, a result never returned, a claim closed or reloaded since, an item no longer on air, and until the host " +
+      "has recorded the item in model input (not_seen). Idempotent: a repeat records nothing new.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      required: ["nonce", "idem", "renderedSha256"],
+      properties: {
+        nonce: { ...STRING, description: "The result's nonce (canticle-nonce:…), from its [canticle:ack] line." },
+        idem: { ...STRING, description: "The item's idem, from its ack line." },
+        renderedSha256: { ...STRING, description: "The item's renderedSha256, from its ack line." },
+      },
+    },
+  },
   canticle_outbox: {
     label: "Canticle outbox",
     description:
@@ -177,6 +203,9 @@ export function createTool(
 ): Tool | null {
   const caller = callerOf(ctx);
   if ((PUBLISH_TOOLS as readonly string[]).includes(name) && (!get().publish || caller.subagent || caller.anonymous)) {
+    return null;
+  }
+  if (name === "canticle_ack" && (ctx.continuingReader === undefined || caller.subagent || caller.anonymous)) {
     return null;
   }
   const def = DEFS[name];
@@ -237,6 +266,11 @@ export function createTool(
           break;
         case "canticle_outbox":
           r = binding.outboxView(caller, p);
+          break;
+        case "canticle_ack":
+          r = await binding.ackContinuing(caller, p, {
+            capability: ctx.continuingReader, lifecycleRevision: named(ctx.lifecycleRevision), agentId: named(ctx.agentId),
+          });
           break;
       }
       return resultOf(r);

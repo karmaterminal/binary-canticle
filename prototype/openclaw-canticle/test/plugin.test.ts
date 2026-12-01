@@ -68,7 +68,7 @@ afterEach(async () => {
   removeDir(dir);
 });
 
-test("registers seven optional tools and one service, matching the manifest and the package", () => {
+test("registers eight optional tools (canticle_ack offered only with a capability) and one service, matching the manifest and the package", () => {
   const { tools, service } = load();
   assert.deepEqual([...tools.keys()], [...TOOL_NAMES]);
   assert.deepEqual(manifest.contracts, { tools: [...TOOL_NAMES] });
@@ -250,7 +250,10 @@ test("only network-facing read tools return network content, and every schema re
     publish: { enabled: true, socket: join(dir, "rune.ctl") },
   });
   for (const name of TOOL_NAMES) {
-    const t = tool(tools, name);
+    // canticle_ack is offered only with the host's continuing-reader capability (bc#161 S3); any value offers it here.
+    const t = name === "canticle_ack"
+      ? tool(tools, name, { sessionKey: "agent:main:main", sessionId: "s-1", lifecycleRevision: "r-1", continuingReader: {} })
+      : tool(tools, name);
     assert.equal(t.resultContentSource, name === "canticle_listen" || name === "canticle_discover" ? "network" : undefined, name);
     assert.equal(t.parameters.additionalProperties, false, name);
     assert.equal(t.parameters.type, "object", name);

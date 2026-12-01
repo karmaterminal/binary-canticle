@@ -29,7 +29,11 @@ export type ContinuingReaderDescriptor = Readonly<{
   election: ContinuingReaderElection;
   /** The conversation binding (account/channel/peer/thread) at mint, as the host expresses it. */
   bindingRevision: string;
-  scope: Readonly<{ tool: "canticle_listen"; view: "items" }>;
+  /** What the capability authorizes. `tool`/`view`: the continuing pull. `ack`, present only as `"canticle_ack"`: the
+   * same run may also acknowledge what that pull released (S3). Absent, the capability is listen-only and canticle_ack
+   * refuses it: listen alone never authorizes an ack (🪨's ruling, 12-01). This is the S4 contract; a capability for
+   * both is `{ tool: "canticle_listen", view: "items", ack: "canticle_ack" }`. */
+  scope: Readonly<{ tool: "canticle_listen"; view: "items"; ack?: "canticle_ack" }>;
   /** The granted station:stream list and ceilingSha256 of it. */
   ceiling: Readonly<{ tune: readonly string[]; sha256: string }>;
   /** Epoch ms; the plugin also refuses at or after it, at consume and at release. */
@@ -89,7 +93,8 @@ export function capabilityRefusal(v: unknown, pluginId: string): string | null {
     if (!fixed(e) || !keysAre(e, ELECTION_KEYS) || !isId(e.chainId) || !isId(e.originRunId) ||
       !isTime(e.hop) || e.hop < 0 || !isTime(e.electedAt)) return "bad descriptor.election";
     const s = d.scope;
-    if (!fixed(s) || !keysAre(s, "tool\0view") || s.tool !== "canticle_listen" || s.view !== "items") {
+    if (!fixed(s) || !(keysAre(s, "tool\0view") || (keysAre(s, "ack\0tool\0view") && s.ack === "canticle_ack")) ||
+      s.tool !== "canticle_listen" || s.view !== "items") {
       return "bad descriptor.scope";
     }
     const c = d.ceiling;
@@ -104,6 +109,11 @@ export function capabilityRefusal(v: unknown, pluginId: string): string | null {
     // A getter that throws, or a ceiling entry that is not station:stream.
     return "unreadable capability";
   }
+}
+
+/** Whether a well-formed capability (capabilityRefusal null) authorizes canticle_ack: its scope names it explicitly. */
+export function authorizesAck(cap: ContinuingReaderCapability): boolean {
+  return cap.descriptor.scope.ack === "canticle_ack";
 }
 
 /** Whether every station:stream that `inner` names is also named by `outer`. */
@@ -146,8 +156,11 @@ export function emptyCounts(): ContinuingCounts {
   };
 }
 
-/** The ledger's refusal token in an error from it, if any. */
-export function ledgerReason(e: unknown): "ledger_not_durable" | "claim_not_acknowledged" | "claim_closed" | null {
-  const m = /\b(ledger_not_durable|claim_not_acknowledged|claim_closed)\b/.exec(e instanceof Error ? e.message : "");
-  return m === null ? null : (m[1] as "ledger_not_durable" | "claim_not_acknowledged" | "claim_closed");
+export type LedgerReason =
+  "ledger_not_durable" | "claim_not_acknowledged" | "claim_closed" | "claim_not_released" | "ack_unmatched" | "not_seen";
+
+/** The ledger's refusal token in an error from it, if any. The last three come only from echoTarget()/echo() (S3). */
+export function ledgerReason(e: unknown): LedgerReason | null {
+  const m = /\b(ledger_not_durable|claim_not_acknowledged|claim_closed|claim_not_released|ack_unmatched|not_seen)\b/.exec(e instanceof Error ? e.message : "");
+  return m === null ? null : (m[1] as LedgerReason);
 }
