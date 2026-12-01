@@ -72,8 +72,8 @@ All eight are **optional** tools: a session gets one only when OpenClaw's tool p
 binding of the plugin instance that registered it. The publish tools are not offered at all unless
 `publish.enabled` is true, never to a sub-agent session (`subagent:…` or `agent:ID:subagent:…`, §15.5), and
 never to a call that names no session. `canticle_ack` is offered only to a call whose tool context carries the host's
-continuing-reader capability (bc#161 S3), never to a sub-agent or a call that names no session; without the
-capability the offered tools are the seven above, unchanged.
+continuing-reader capability (bc#161 S3), never to a sub-agent or a call that names no session, and it refuses a
+capability whose scope does not name it. Without the capability the offered tools are the seven above, unchanged.
 
 | Tool | Parameters | Result |
 |---|---|---|
@@ -84,7 +84,7 @@ capability the offered tools are the seven above, unchanged.
 | `canticle_sing` | `stream`, `payload` (required; text, at most 800 bytes); `class`; `stateKey`; `purpose` (at most 128 bytes); `ttlSeconds` (only shortens); `idempotencyKey` | `status`, `item`, `duplicate`, `state`; once on air `expiresAt`, `effective`, `onAir: {epoch, seq}`; `retryAfterMs` with `budget_exhausted`; `reason` |
 | `canticle_hush` | `item`: an outbox row id | `status`, and the row |
 | `canticle_outbox` | `rows`: `live` (default) or `all` | rows newest first (at most 50), each with the payload's sha256 and size, never the payload |
-| `canticle_ack` | `nonce`, `idem`, `renderedSha256` (all required), from a continuing-reader result's ack lines | `claim_id`, `idem`, `already`, `echo_kind: "canticle_ack"`, `scope: "token"`. See [canticle_ack](#canticle_ack-bc161-option-a-s3). |
+| `canticle_ack` | `nonce`, `idem`, `renderedSha256` (all required), from a continuing-reader result's ack lines | `claim_id`, `encounter_id`, `already`, `echo_kind: "canticle_ack"`, `scope: "token"`. See [canticle_ack](#canticle_ack-bc161-option-a-s3). |
 
 - **Ids name their binding**, so a binding can tell its own from another's: cursors `j:BINDING:JOURNAL:SEQ`,
   mutes `mute:BINDING:N`, outbox rows `out:BINDING:N`.
@@ -199,34 +199,44 @@ context as `continuingReader`. `src/continuing-reader.ts` holds its type and the
 
 #### `canticle_ack` (bc#161 Option A, S3)
 
-A later model action in the same run acknowledges one released item by naming the result's `nonce` and the item's
-`idem` and `renderedSha256`. The ledger records it on that item's row as `echoed_at`, `echo_kind: "canticle_ack"`,
-`echo_boundary: null`, `echo_boundary_known: 0` (the plugin sees no compaction boundary).
+A later model action in the same run acknowledges a released result by naming its `nonce` and one item's `idem` and
+`renderedSha256`. The ledger then writes one **token receipt** for that result, beside the item rows, in the shape of
+frond-ear#172's `canticle_encounters`: `id`, `layer: "prince_encountered"`, `scope: "token"`, the reader generation
+(`session_key`, `session_id`, `lifecycle_revision`), `cap_id`, `run_id`, `claim_id`, `nonce_sha256`,
+`ordered_by: "released_seen"`, `echoed_at`, `echo_kind: "canticle_ack"`, `echo_boundary: null`,
+`echo_boundary_known: 0` (the plugin sees no compaction boundary). It names no item, rendered hash or byte.
 
 - **What it proves.** RFC-0002 §0.5's prince-encountered layer **for that token only**: a later call named this
-  result's nonce with the item's id and hash. It never says the item was in model input, read or understood, and it
-  writes no `offered_*` or `seen_*`. An ack that names any other field (`layer`, `seen`, `model_seen`, …) is
-  `bad_param`.
-- **Ack before seen is `not_seen`.** The ack is taken only on a row host settlement (S5) has already recorded as
-  model-seen with this item included. S5 is not built, so until it is, every ack is refused `not_seen`, and the
-  ledger refuses to load a row echoed without a seen receipt. An echo therefore never stands above an unknown
-  `model_seen`.
+  result's nonce with an item's id and hash. It never says an item was in model input, read or understood.
+- **Item rows never move.** An ack changes no item row: each keeps its own item-level layer (`durable_queued`,
+  `host_returned`, `model_seen` from S5), never `prince_encountered`, and its `echo_*` columns stay empty (kept for
+  frond-ear's vocabulary, as frond-ear's push rows keep none since #170). The ledger refuses to load an item row that
+  reads `prince_encountered` or carries an echo, and a receipt that is malformed, names an item, or does not match
+  its claim's generation, capability, run and nonce hash. An ack that names any other field (`layer`, `seen`,
+  `model_seen`, …) is `bad_param`.
+- **Ack authority.** `canticle_listen` alone never authorizes `canticle_ack` (🪨, 12-01): the capability's scope must
+  name it, `{ tool: "canticle_listen", view: "items", ack: "canticle_ack" }`. A listen-only scope
+  (`{ tool: "canticle_listen", view: "items" }`) still pulls, unchanged, and the ack refuses it (`capability_scope`)
+  before asking the host anything. Any other `ack` value is a malformed capability for both tools. This is the S4
+  contract.
+- **Ack before seen is `not_seen`.** The receipt is written only once host settlement (S5) has recorded the named item
+  model-seen. S5 is not built, so until it is, every ack is refused `not_seen`.
 - **heard().** `ExposureLedger.heard({sessionKey, sessionId, lifecycleRevision, idem})` is claimed ∧ seen (this item
-  included) ∧ echoed, on one row of exactly that incarnation; `heardOf(row)` is the same predicate for one row. A
-  row closed unoffered is never heard.
-- **Bound to the exact claim.** The capability is checked as for the pull (`capability_invalid`,
-  `capability_mismatch`, `capability_reused`, `revalidate()` awaited, `capability_not_current` on expiry), then,
-  with nothing awaited, the ledger finds the one row of this caller's incarnation, the capability's `capId` and
-  `runId`, the nonce's hash, the idem and the rendered hash. In order, it refuses: no such row (`ack_unmatched`: a
-  wrong nonce, item or hash, another session, generation, capability or run, and a guess read the same); a claim
-  this instance did not commit, so after a reload or restart (`claim_not_acknowledged`); a claim whose result was
-  never returned (`claim_not_released`); a claim superseded, reset or whose capability ended (`claim_closed`); and
-  `not_seen`. Then the item must be on air now (`item_not_on_air`: withdrawn, expired, carried or out of view), and
-  `assertCurrent()` runs synchronously before the write.
-- **Durable and idempotent.** The echo is written through the ledger's atomic write. A failed write refuses it and
-  changes nothing; a write of unknown outcome stops the ledger (`ledger_not_durable`), and that ack's refusal says
-  it may or may not be recorded. A repeat of a recorded ack returns `already: true` and writes nothing: one record,
-  no second encounter. Acks run in turn with the continuing pulls.
+  included) ∧ echoed (its result has a token receipt), in exactly that incarnation; `heardOf(row, encounters)` is the
+  same predicate for one row. A row closed unoffered is never heard.
+- **Bound to the exact claim.** After the scope, the capability is checked as for the pull (`capability_invalid`,
+  `capability_mismatch`, `capability_reused`, `revalidate()` awaited, `capability_not_current` on expiry). Then, with
+  nothing awaited, the ledger finds the one row of this caller's incarnation, the capability's `capId` and `runId`,
+  the nonce's hash, the idem and the rendered hash. In order, it refuses: no such row (`ack_unmatched`: a wrong
+  nonce, item or hash, another session, generation, capability or run, and a guess read the same); a claim this
+  instance did not commit, so after a reload or restart (`claim_not_acknowledged`); a claim whose result was never
+  returned (`claim_not_released`); a claim superseded, reset or whose capability ended (`claim_closed`); and
+  `not_seen`. Then the item must be on air now (`item_not_on_air`), and `assertCurrent()` runs synchronously before
+  the write.
+- **Durable and idempotent.** The receipt is written through the ledger's atomic write. A failed write refuses it and
+  changes nothing; a write of unknown outcome stops the ledger (`ledger_not_durable`), and that ack's refusal says it
+  may or may not be recorded. One receipt per result: a repeat, or an ack naming another item of the same result,
+  returns `already: true` and writes nothing. Acks run in turn with the continuing pulls.
 
 ### The sing and hush results
 

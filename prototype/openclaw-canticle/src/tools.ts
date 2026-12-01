@@ -145,9 +145,10 @@ const DEFS: Record<ToolName, { label: string; description: string; parameters: O
     label: "Canticle ack",
     description:
       "Acknowledge one item a continuing-reader canticle_listen result released to this run, after reading it: give " +
-      "that result's nonce and the item's idem and renderedSha256 exactly as its ack lines show them. It records a " +
-      "token-level echo only: that a later call named this token, not that the item was in model input, read or " +
-      "understood. Refused for another session, generation, capability or run, a wrong or guessed nonce, item or " +
+      "that result's nonce and the item's idem and renderedSha256 exactly as its ack lines show them. It records one " +
+      "token receipt for the result: that a later call named this token, not that the item was in model input, read " +
+      "or understood. Needs a capability naming canticle_ack. Refused for another session, generation, capability or " +
+      "run, a wrong or guessed nonce, item or " +
       "hash, a result never returned, a claim closed or reloaded since, an item no longer on air, and until the host " +
       "has recorded the item in model input (not_seen). Idempotent: a repeat records nothing new.",
     parameters: {

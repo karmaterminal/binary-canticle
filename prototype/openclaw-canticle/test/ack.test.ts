@@ -572,7 +572,7 @@ test("end to end: listen → (S5 stand-in: seen) → canticle_ack → echoed, to
     assert.deepEqual(calls, ["revalidate", "assertCurrent"]);
     assert.match(r.content[0]?.text ?? "", /^\[canticle:ack\] /);
     assert.match(r.content[0]?.text ?? "", /token/);
-    assert.match(r.content[0]?.text ?? "", /not that it was in model input/);
+    assert.match(r.content[0]?.text ?? "", /not that the item was in model input/);
     assert.equal(r.details.canticle.already, false);
     assert.equal(r.details.canticle.echo_kind, "canticle_ack");
     assert.equal(r.details.canticle.scope, "token");

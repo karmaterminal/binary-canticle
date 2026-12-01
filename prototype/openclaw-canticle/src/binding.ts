@@ -12,7 +12,7 @@ import { AmbientSlots, type Oc0Host } from "./ambient-slots.ts";
 import { join } from "node:path";
 import { type BindingConfig, isNonSharedSessionKey, parseTune, sessionMatches, tuned } from "./config.ts";
 import {
-  type ContinuingCounts, type ContinuingReaderCapability, capabilityRefusal, ceilingWithin, emptyCounts, ledgerReason,
+  type ContinuingCounts, type ContinuingReaderCapability, authorizesAck, capabilityRefusal, ceilingWithin, emptyCounts, ledgerReason,
 } from "./continuing-reader.ts";
 import { payloadSource, sha256 } from "./exposure.ts";
 import { ExposureLedger, type ExposureLedgerOptions, type ExposureRow } from "./exposure-ledger.ts";
@@ -1148,6 +1148,10 @@ export class Binding {
     const invalid = capabilityRefusal(o.capability, PLUGIN_ID);
     if (invalid !== null) return this.refuse(tool, "capability_invalid", `the continuing-reader capability is malformed (${invalid}); there is no fallback`);
     const cap = o.capability as ContinuingReaderCapability;
+    // The ack's own authority, checked here rather than assumed from how S4 mints: listen alone never authorizes it.
+    if (!authorizesAck(cap)) {
+      return this.refuse(tool, "capability_scope", "the capability authorizes canticle_listen only; its scope does not name canticle_ack");
+    }
     const d = cap.descriptor;
     if (c.anonymous || c.subagent || c.sessionId === null || o.lifecycleRevision === null ||
       d.sessionKey !== c.sessionKey || d.sessionId !== c.sessionId || d.lifecycleRevision !== o.lifecycleRevision ||
@@ -1196,7 +1200,7 @@ export class Binding {
     } catch {
       return this.refuse(tool, "capability_not_current", "the capability is no longer current");
     }
-    let out: { claimId: string; idem: string; already: boolean };
+    let out: { claimId: string; encounterId: string; already: boolean };
     try {
       out = ledger.echo(req, now);
     } catch (err) {
@@ -1210,10 +1214,10 @@ export class Binding {
       return this.refuse(tool, reason ?? "exposure_unavailable", ackRefusal(reason));
     }
     return {
-      text: `[canticle:ack] ${out.already ? "already recorded" : "recorded"}: item ${out.idem}, echo_kind canticle_ack. ` +
-        "This is a token-level echo only: a later call named this result's nonce with the item's id and hash. It says the " +
-        "prince encountered that token, not that it was in model input, read or understood.",
-      details: { ok: true, claim_id: out.claimId, idem: out.idem, already: out.already, echo_kind: "canticle_ack", scope: "token" },
+      text: `[canticle:ack] ${out.already ? "already recorded" : "recorded"}: one token receipt for this result, echo_kind ` +
+        "canticle_ack. It says only that a later call named this result's nonce with an item's id and hash: the prince " +
+        "encountered that token, not that the item was in model input, read or understood. No item's own receipt changed.",
+      details: { ok: true, claim_id: out.claimId, encounter_id: out.encounterId, already: out.already, echo_kind: "canticle_ack", scope: "token" },
     };
   }
 
