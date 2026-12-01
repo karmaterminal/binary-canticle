@@ -4,9 +4,9 @@
 // shape: `layer: "prince_encountered"`, `scope: "token"`, bound to the nonce's sha256, the claim, the generation and
 // the capability, with no item or byte field). The item rows are untouched: each keeps its own item-level layer
 // (durable_queued, host_returned, model_seen from S5), never prince_encountered (🌿's ruling, 12-01). An ack is never
-// evidence that anything reached model input, and it is refused (`not_seen`) until host settlement (S5) has the named
-// item model-seen. heard() is claimed ∧ seen (that item included) ∧ echoed (the result's token receipt), in one
-// incarnation.
+// evidence that anything reached model input, and it is refused (`not_seen`) until host settlement (S5) has some row of
+// its result model-seen (claimSeen, claim-level, whichever item it names). heard() is claimed ∧ seen (that item
+// included) ∧ echoed (the result's token receipt, no earlier than that item's own seen), in one incarnation.
 //
 // S3 builds no writer of `offered_*`/`seen_*` (that is S5's host settlement). `standInSeen` below plays S5's part for
 // these tests only, writing what S5's settlement would; no src path writes those fields.
@@ -723,6 +723,36 @@ test("ack before seen → not_seen through the tool: nothing written", async () 
     refusedAs(await ack(env, fake().cap, { nonce, ...acks[0]! }), "not_seen");
     assert.equal(env.writes.n, n);
     noEcho(env);
+  } finally { await env.close(); }
+});
+
+// What the model reads must match the claim-level rule (claimSeen): the ack stands on its result having reached model
+// input, never on the named item, and it is never itself evidence that any item did (🌿's nit on #215).
+test("the model-facing ack text says the claim-level seen rule: result reached model input, not the item; refused until then", async () => {
+  const env = await setup();
+  try {
+    const a = surface(env, 1, "TEXT-PAYLOAD");
+    await waitFor(() => env.binding.receiver.items.has(a), "the item");
+    const { r, nonce, acks } = await pull(env, fake().cap);
+    const refusal = await ack(env, fake().cap, { nonce, ...acks[0]! });
+    refusedAs(refusal, "not_seen");
+    const t = toolOf(env, "canticle_ack", ctxOf(fake().cap));
+    assert.ok(t);
+    const texts = {
+      description: t.description,
+      line: /^\[canticle:ack\] .*$/m.exec(r.content[0]?.text ?? "")?.[0] ?? "",
+      refusal: refusal.content[0]?.text ?? "",
+    };
+    for (const [where, text] of Object.entries(texts)) {
+      assert.doesNotMatch(text, /(the|this) item (was )?in model input|model-input receipt holds this item|recorded it seen/, `${where} still names the item's own seen`);
+    }
+    for (const where of ["description", "line"] as const) {
+      assert.match(texts[where], /not that any item or byte reached your model input/, `${where}: an ack is not model_seen`);
+      assert.match(texts[where], /refused \(not_seen\) until the host has recorded that this result reached your model input/, `${where}: claim-level, refused until seen`);
+    }
+    assert.match(texts.description, /after you have read it/);
+    assert.match(texts.description, /an item counts as heard only once its own seen time is no later than the ack/i);
+    assert.match(texts.refusal, /the host has not yet recorded that this result reached your model input/);
   } finally { await env.close(); }
 });
 

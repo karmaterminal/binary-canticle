@@ -144,13 +144,14 @@ const DEFS: Record<ToolName, { label: string; description: string; parameters: O
   canticle_ack: {
     label: "Canticle ack",
     description:
-      "Acknowledge one item a continuing-reader canticle_listen result released to this run, after reading it: give " +
-      "that result's nonce and the item's idem and renderedSha256 exactly as its ack lines show them. It records one " +
-      "token receipt for the result: that a later call named this token, not that the item was in model input, read " +
-      "or understood. Needs a capability naming canticle_ack. Refused for another session, generation, capability or " +
-      "run, a wrong or guessed nonce, item or " +
-      "hash, a result never returned, a claim closed or reloaded since, an item no longer on air, and until the host " +
-      "has recorded the item in model input (not_seen). Idempotent: a repeat records nothing new.",
+      "Acknowledge a continuing-reader canticle_listen result after you have read it: give that result's nonce and one " +
+      "of its items' idem and renderedSha256, exactly as its ack lines show them. The ack records that you encountered " +
+      "this result's token, not that any item or byte reached your model input. It is refused (not_seen) until the host " +
+      "has recorded that this result reached your model input. An item counts as heard only once its own seen time is " +
+      "no later than the ack. Needs a capability naming canticle_ack. Also refused for another session, generation, " +
+      "capability or run, a wrong or guessed nonce, item or hash, a result never returned, a claim closed or reloaded " +
+      "since, and an item no longer on air. One ack per result: a repeat, or one naming another of its items, records " +
+      "nothing new.",
     parameters: {
       type: "object",
       additionalProperties: false,
