@@ -407,6 +407,85 @@ test("load refuses an item row reading prince_encountered or carrying an echo, a
   } finally { removeDir(root); }
 });
 
+// 🪨's hold on df4b1ca4: a receipt must not load beside a claim that nothing seen. The predicate, the same at load and
+// at ack time: the receipt's claim has at least one row S5 settled model-seen. The receipt names no item, so "the row
+// the ack named" cannot be checked at load; the token's receipt stands on the result having reached model input
+// (some item of it seen), and heard() still needs each item's own seen.
+test("load: a token receipt beside a claim whose rows are all unseen is refused; one seen row of that claim loads", async () => {
+  const root = tempDir();
+  try {
+    const ledger = open(root);
+    const { claimId } = await ledger.claim(request(), T0);
+    ledger.markReleased(claimId);
+    const [a, b] = ledger.rowsFor(A) as [Row, Row];
+    standInSeen(ledger, root, claimId, [a.idem]);
+    ledger.echo(echoOf(a), T0 + 5);
+    // A second claim, all seen, in the same incarnation: its seen rows never stand in for the first claim's.
+    const other = `canticle-nonce:${"77".repeat(16)}`;
+    const { claimId: c2 } = await ledger.claim(request({ nonceSha256: sha256(other), toolCallId: "call-2" }, [3, 4]), T0);
+    standInSeen(ledger, root, c2);
+    const file = JSON.parse(readFileSync(fileOf(root), "utf8")) as { rows: ExposureRow[] } & Obj;
+    const unseen = (r: ExposureRow): ExposureRow => ({ ...r, seen_at: null, seen_known: 0, model_input_sha256: null, layer: r.offered_at === null ? "durable_queued" : "host_returned" });
+    const seen = (r: ExposureRow): ExposureRow => ({ ...r, offered_at: T0 + 1, seen_at: T0 + 1, seen_known: 1, model_input_sha256: H, layer: "model_seen" });
+    const withRows = (f: (r: ExposureRow) => ExposureRow): void => writeFileSync(fileOf(root), JSON.stringify({ ...file, rows: file.rows.map(f) }));
+    // The acked row unseen too: every row of the receipt's claim is unseen.
+    withRows((r) => (r.claim_id === claimId ? unseen(r) : r));
+    assert.throws(() => open(root), /invalid canticle exposure ledger/, "a receipt beside an all-unseen claim");
+    // Control: the file as written (the acked row seen) loads.
+    writeFileSync(fileOf(root), JSON.stringify(file));
+    assert.equal(open(root).encountersFor(A).length, 1);
+    // Control for the predicate: the acked row unseen but its sibling seen loads (some row of the claim is seen).
+    withRows((r) => (r.idem === a.idem ? unseen(r) : r.idem === b.idem ? seen(r) : r));
+    assert.equal(open(root).encountersFor(A).length, 1, "one seen row of the claim is enough");
+  } finally { removeDir(root); }
+});
+
+test("ack: the same predicate at ack time: a result with a seen item takes the ack; one with none is not_seen", async () => {
+  const root = tempDir();
+  try {
+    const ledger = open(root);
+    const { claimId } = await ledger.claim(request(), T0);
+    ledger.markReleased(claimId);
+    const [a, b] = ledger.rowsFor(A) as [Row, Row];
+    assert.throws(() => ledger.echo(echoOf(b), T0 + 4), /\bnot_seen\b/, "no item of the result seen");
+    standInSeen(ledger, root, claimId, [a.idem]);
+    // The ack names b, which was not included in model input; a was. The token's receipt is written, b is not heard.
+    const r = ledger.echo(echoOf(b), T0 + 5);
+    assert.equal(r.already, false);
+    assert.equal(ledger.encountersFor(A).length, 1);
+    assert.equal(ledger.heard({ ...A, idem: b.idem }), false, "heard() still needs the item's own seen");
+    assert.equal(ledger.heard({ ...A, idem: a.idem }), true);
+    assert.equal(open(root).encountersFor(A).length, 1, "and it loads");
+  } finally { removeDir(root); }
+});
+
+test("load: the other invariants the ack path keeps: seen only after an offer, one nonce per claim, no receipt boundary", async () => {
+  const root = tempDir();
+  try {
+    const ledger = open(root);
+    const { rows } = await released(ledger, root);
+    ledger.echo(echoOf(rows[0]!), T0 + 5);
+    const { claimId: c2 } = await ledger.claim(request({ nonceSha256: sha256(`canticle-nonce:${"77".repeat(16)}`), toolCallId: "call-2" }, [3]), T0);
+    void c2;
+    const file = JSON.parse(readFileSync(fileOf(root), "utf8")) as { rows: Record<string, unknown>[]; encounters: Record<string, unknown>[] } & Obj;
+    const cases: [string, Obj][] = [
+      // A seen row with no offer could close abandoned_unoffered or superseded and still stand under a receipt.
+      ["a row seen with no offer", { rows: file.rows.map((r, i) => (i === 0 ? { ...r, offered_at: null } : r)) }],
+      // claim() refuses a duplicate nonce; a file holding one could bind one receipt's token to two claims.
+      ["two claims with one nonce hash", { rows: file.rows.map((r) => ({ ...r, nonce_sha256: sha256(NONCE) })) }],
+      // canticle_ack never knows a boundary, so a receipt never carries one.
+      ["a receipt with a known boundary", { encounters: [{ ...file.encounters[0], echo_boundary: "c-7", echo_boundary_known: 1 }] }],
+      ["a receipt with a known, empty boundary", { encounters: [{ ...file.encounters[0], echo_boundary_known: 1 }] }],
+    ];
+    for (const [name, over] of cases) {
+      writeFileSync(fileOf(root), JSON.stringify({ ...file, ...over }));
+      assert.throws(() => open(root), /invalid canticle exposure ledger/, name);
+    }
+    writeFileSync(fileOf(root), JSON.stringify(file));
+    assert.equal(open(root).encountersFor(A).length, 1, "control: the genuine file loads");
+  } finally { removeDir(root); }
+});
+
 // ------------------------------------------------------------------ binding and tool
 
 const DISCORD = A.sessionKey;
