@@ -36,7 +36,7 @@ type Encounter = Record<string, unknown> & { id: string; claim_id: string; layer
 type Ledger = ExposureLedger & {
   echo(r: Echo, now: number): { claimId: string; encounterId: string; already: boolean };
   encountersFor(k: Incarnation): Encounter[];
-  echoTarget(r: Echo): ExposureRow;
+  echoTarget(r: Echo, now: number): ExposureRow;
   markReleased(claimId: string): void;
   heard(k: Incarnation & { idem: string }): boolean;
 };
@@ -342,7 +342,7 @@ test("negative: a stopped ledger refuses (ledger_not_durable) and writes nothing
     writes.fail = null;
     const n = writes.n;
     assert.throws(() => ledger.echo(echoOf(b), T0 + 7), /\bledger_not_durable\b/);
-    assert.throws(() => ledger.echoTarget(echoOf(b)), /\bledger_not_durable\b/);
+    assert.throws(() => ledger.echoTarget(echoOf(b), T0 + 7), /\bledger_not_durable\b/);
     assert.equal(writes.n, n, "a stopped ledger writes nothing");
   } finally { removeDir(root); }
 });

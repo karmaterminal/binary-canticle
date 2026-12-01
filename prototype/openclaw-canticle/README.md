@@ -210,20 +210,27 @@ frond-ear#172's `canticle_encounters`: `id`, `layer: "prince_encountered"`, `sco
   result's nonce with an item's id and hash. It never says an item was in model input, read or understood.
 - **Item rows never move.** An ack changes no item row: each keeps its own item-level layer (`durable_queued`,
   `host_returned`, `model_seen` from S5), never `prince_encountered`, and its `echo_*` columns stay empty (kept for
-  frond-ear's vocabulary, as frond-ear's push rows keep none since #170). The ledger refuses to load an item row that
-  reads `prince_encountered` or carries an echo, and a receipt that is malformed, names an item, or does not match
-  its claim's generation, capability, run and nonce hash. An ack that names any other field (`layer`, `seen`,
-  `model_seen`, …) is `bad_param`.
+  frond-ear's vocabulary, as frond-ear's push rows keep none since #170). An ack that names any other field (`layer`,
+  `seen`, `model_seen`, …) is `bad_param`.
+- **What load() checks.** An item row that reads `prince_encountered` or carries an echo, or is seen with no offer, is
+  refused; so are two claims sharing a nonce hash, and a receipt that is malformed, names an item, carries a known
+  boundary, duplicates one for its claim, does not match its claim's generation, capability, run and nonce hash, or
+  has no row of its claim seen no later than itself. What the ack path checked in memory (the claim acknowledged and
+  released by that instance, the capability current and naming the ack, the item on air, the claim still open at
+  that moment) leaves no trace on disk, so load() cannot check it.
 - **Ack authority.** `canticle_listen` alone never authorizes `canticle_ack` (🪨, 12-01): the capability's scope must
   name it, `{ tool: "canticle_listen", view: "items", ack: "canticle_ack" }`. A listen-only scope
   (`{ tool: "canticle_listen", view: "items" }`) still pulls, unchanged, and the ack refuses it (`capability_scope`)
   before asking the host anything. Any other `ack` value is a malformed capability for both tools. This is the S4
   contract.
-- **Ack before seen is `not_seen`.** The receipt is written only once host settlement (S5) has recorded the named item
-  model-seen. S5 is not built, so until it is, every ack is refused `not_seen`.
+- **Ack before seen is `not_seen`.** The receipt is written only once host settlement (S5) has recorded at least one
+  row of the claim model-seen, no later than the ack (`claimSeen`). load() checks the same predicate against the
+  receipt's `echoed_at`. The receipt names no item, so it stands on its result having reached model input, not on the
+  item the ack named. S5 is not built, so until it is, every ack is refused `not_seen`.
 - **heard().** `ExposureLedger.heard({sessionKey, sessionId, lifecycleRevision, idem})` is claimed ∧ seen (this item
-  included) ∧ echoed (its result has a token receipt), in exactly that incarnation; `heardOf(row, encounters)` is the
-  same predicate for one row. A row closed unoffered is never heard.
+  included) ∧ echoed (its result has a token receipt written no earlier than this item's own `seen_at`), in exactly
+  that incarnation; `heardOf(row, encounters)` is the same predicate for one row. A sibling seen only after the
+  receipt is not heard. A row closed unoffered is never heard.
 - **Bound to the exact claim.** After the scope, the capability is checked as for the pull (`capability_invalid`,
   `capability_mismatch`, `capability_reused`, `revalidate()` awaited, `capability_not_current` on expiry). Then, with
   nothing awaited, the ledger finds the one row of this caller's incarnation, the capability's `capId` and `runId`,

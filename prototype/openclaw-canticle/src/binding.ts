@@ -1187,7 +1187,7 @@ export class Binding {
     };
     let row: ExposureRow;
     try {
-      row = ledger.echoTarget(req);
+      row = ledger.echoTarget(req, now);
     } catch (err) {
       return this.refuse(tool, ledgerReason(err) ?? "exposure_unavailable", ackRefusal(ledgerReason(err)));
     }

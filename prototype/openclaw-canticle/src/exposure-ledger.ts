@@ -349,12 +349,13 @@ function validRow(r: unknown): r is ExposureRow {
   return typed && consistent(r as ExposureRow);
 }
 
-/** Whether S5 settled at least one row of `claimId` model-seen: the one predicate a token receipt stands on, checked
- * by canticle_ack before it writes one (not_seen) and by load() for every receipt read back. The receipt names no item,
- * so it stands on its result having reached model input, not on any one item; heard() still needs each item's own
- * seen. */
-export function claimSeen(rows: readonly Pick<ExposureRow, "claim_id" | "seen_known">[], claimId: string): boolean {
-  return rows.some((row) => row.claim_id === claimId && row.seen_known === 1);
+/** Whether S5 settled at least one row of `claimId` model-seen no later than `at`: the one predicate a token receipt
+ * stands on, checked by canticle_ack before it writes one (not_seen, `at` its own time) and by load() for every receipt
+ * read back (`at` its echoed_at). The receipt names no item, so it stands on its result having reached model input,
+ * not on any one item; heard() still needs each item's own seen, no later than the receipt (🌿's N1). `seen_at` is the
+ * host settlement's wall clock and `at` this plugin's; a clock step backwards refuses rather than passes. */
+export function claimSeen(rows: readonly Pick<ExposureRow, "claim_id" | "seen_known" | "seen_at">[], claimId: string, at: number): boolean {
+  return rows.some((row) => row.claim_id === claimId && row.seen_known === 1 && row.seen_at !== null && row.seen_at <= at);
 }
 
 /** Each nonce hash belongs to one claim (claim() refuses a duplicate), so a receipt's token names one result. */
@@ -387,7 +388,7 @@ function validEncounters(v: unknown, rows: readonly ExposureRow[]): v is Encount
     if (claim.length === 0 || !claim.every((row) => row.session_key === e.session_key && row.session_id === e.session_id &&
       row.lifecycle_revision === e.lifecycle_revision && row.cap_id === e.cap_id && row.run_id === e.run_id &&
       row.nonce_sha256 === e.nonce_sha256)) return false;
-    if (!claimSeen(claim, e.claim_id)) return false;
+    if (!claimSeen(claim, e.claim_id, e.echoed_at)) return false;
     if (claims.has(e.claim_id) || ids.has(e.id)) return false;
     claims.add(e.claim_id);
     ids.add(e.id);
@@ -411,11 +412,14 @@ function matches(row: ExposureRow, k: RowKey): boolean {
 }
 
 /** heard() for one row (workorder §5): claimed (every row is a claim), seen with this item included (S5's settlement
- * on this item's row), and echoed: a token receipt for this row's claim, in the same incarnation. A row closed unoffered
+ * on this item's row), and echoed: a token receipt for this row's claim, in the same incarnation, written no earlier
+ * than this item's own seen (🌿's N1: a receipt before a sibling was seen never makes it heard). A row closed unoffered
  * is never heard. The receipt says only that a later call named the result's token; the item's encounter stays unknown. */
 export function heardOf(r: ExposureRow, encounters: readonly EncounterRow[]): boolean {
-  return !closedUnoffered(r.status) && r.seen_known === 1 && encounters.some((e) => e.claim_id === r.claim_id &&
-    e.session_key === r.session_key && e.session_id === r.session_id && e.lifecycle_revision === r.lifecycle_revision);
+  const seenAt = r.seen_at;
+  return !closedUnoffered(r.status) && r.seen_known === 1 && seenAt !== null && encounters.some((e) => e.claim_id === r.claim_id &&
+    e.session_key === r.session_key && e.session_id === r.session_id && e.lifecycle_revision === r.lifecycle_revision &&
+    e.echoed_at >= seenAt);
 }
 
 /** What canticle_ack presents: the exact reader generation and capability run (from the host's capability, never from
@@ -594,9 +598,10 @@ export class ExposureLedger {
    * guess all read the same); this instance committed the claim (`claim_not_acknowledged`, so not after a reload or a
    * restart) and released it (`claim_not_released`); the row is still claimed and its capability not ended
    * (`claim_closed`); and, unless the claim already has its token receipt, S5 settled at least one row of the claim
-   * model-seen (`not_seen`, claimSeen: the same predicate load() checks). A copy. */
-  echoTarget(r: EchoRequest): ExposureRow {
+   * model-seen no later than `now` (`not_seen`, claimSeen: the same predicate load() checks). A copy. */
+  echoTarget(r: EchoRequest, now: number): ExposureRow {
     this.live();
+    if (!isTime(now)) throw new Error("canticle exposure ack refused: bad clock");
     if (!isObj(r) || Object.keys(r).sort().join("\0") !== ECHO_KEYS ||
       ![r.sessionKey, r.sessionId, r.lifecycleRevision, r.capId, r.runId, r.nonce, r.idem].every(isId) || !isHex64(r.renderedSha256)) {
       throw new Error("canticle exposure ack refused: bad ack");
@@ -610,7 +615,7 @@ export class ExposureLedger {
     if (row.status !== "claimed" || this.data.ended.some(([capId]) => capId === row.cap_id)) {
       throw new Error("canticle exposure claim_closed: the claim is no longer open");
     }
-    if (!this.data.encounters.some((e) => e.claim_id === row.claim_id) && !claimSeen(this.data.rows, row.claim_id)) {
+    if (!this.data.encounters.some((e) => e.claim_id === row.claim_id) && !claimSeen(this.data.rows, row.claim_id, now)) {
       throw new Error("canticle exposure not_seen: no model-input receipt holds any item of this result yet (host settlement, S5)");
     }
     return structuredClone(row);
@@ -622,8 +627,7 @@ export class ExposureLedger {
    * `already`, with no write and no second encounter. Durable through commit(): a failed write refuses it, and a write
    * of unknown outcome stops the instance. */
   echo(r: EchoRequest, now: number): { claimId: string; encounterId: string; already: boolean } {
-    const target = this.echoTarget(r);
-    if (!isTime(now)) throw new Error("canticle exposure ack refused: bad clock");
+    const target = this.echoTarget(r, now);
     const prior = this.data.encounters.find((e) => e.claim_id === target.claim_id);
     if (prior !== undefined) return { claimId: target.claim_id, encounterId: prior.id, already: true };
     if (this.data.encounters.length >= ROW_MAX) throw new Error("canticle exposure ledger is full");
