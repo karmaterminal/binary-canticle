@@ -1,9 +1,12 @@
 // bc#161 Option A, slice S3: canticle_ack and the heard predicate. A continuing-reader result carries a per-result
 // nonce (the ledger keeps only its sha256). A later model action names that nonce with one released item's idem and
-// rendered sha256; the ledger records it as `echoed` (`echo_kind: "canticle_ack"`), RFC-0002 §0.5's prince-encountered
-// layer for that token only. An ack is never evidence that anything reached model input: it writes no `offered_*` or
-// `seen_*`, and it is refused (`not_seen`) until host settlement (S5) has recorded the item as model-seen. heard() is
-// claimed ∧ seen (that item included) ∧ echoed, in one incarnation.
+// rendered sha256. The ledger then writes one separate token-scoped encounter receipt for that result (frond-ear#172's
+// shape: `layer: "prince_encountered"`, `scope: "token"`, bound to the nonce's sha256, the claim, the generation and
+// the capability, with no item or byte field). The item rows are untouched: each keeps its own item-level layer
+// (durable_queued, host_returned, model_seen from S5), never prince_encountered (🌿's ruling, 12-01). An ack is never
+// evidence that anything reached model input, and it is refused (`not_seen`) until host settlement (S5) has the named
+// item model-seen. heard() is claimed ∧ seen (that item included) ∧ echoed (the result's token receipt), in one
+// incarnation.
 //
 // S3 builds no writer of `offered_*`/`seen_*` (that is S5's host settlement). `standInSeen` below plays S5's part for
 // these tests only, writing what S5's settlement would; no src path writes those fields.
@@ -29,8 +32,10 @@ const NONCE = `canticle-nonce:${"5a".repeat(16)}`;
 const H = "ab".repeat(32);
 
 type Echo = Incarnation & { capId: string; runId: string; nonce: string; idem: string; renderedSha256: string };
+type Encounter = Record<string, unknown> & { id: string; claim_id: string; layer: string; scope: string };
 type Ledger = ExposureLedger & {
-  echo(r: Echo, now: number): { claimId: string; idem: string; already: boolean };
+  echo(r: Echo, now: number): { claimId: string; encounterId: string; already: boolean };
+  encountersFor(k: Incarnation): Encounter[];
   echoTarget(r: Echo): ExposureRow;
   markReleased(claimId: string): void;
   heard(k: Incarnation & { idem: string }): boolean;
@@ -94,6 +99,11 @@ const echoOf = (row: ExposureRow, over: Partial<Echo> = {}): Echo => ({
 });
 
 const ECHO_FIELDS = ["echoed_at", "echo_kind", "echo_boundary", "echo_boundary_known", "layer"] as const;
+/** A token receipt's fields: frond-ear#172's canticle_encounters names where they fit, and no item or byte field. */
+const ENCOUNTER_FIELDS = [
+  "id", "layer", "scope", "session_key", "session_id", "lifecycle_revision", "cap_id", "run_id", "claim_id", "nonce_sha256",
+  "ordered_by", "echoed_at", "echo_kind", "echo_boundary", "echo_boundary_known",
+].sort();
 const SETTLED_FIELDS = ["offered_at", "offer_boundary", "offer_boundary_known", "seen_at", "seen_known", "model_input_sha256"] as const;
 const pick = (r: ExposureRow, keys: readonly string[]): unknown[] => keys.map((k) => (r as unknown as Obj)[k]);
 
@@ -128,23 +138,51 @@ test("ack before seen → not_seen: nothing written", async () => {
   } finally { removeDir(root); }
 });
 
-test("a correct ack (idem + renderedSha256 + nonce) → echoed, echo_kind canticle_ack; it writes no offer or seen", async () => {
+test("a correct ack (idem + renderedSha256 + nonce) → one token receipt, echo_kind canticle_ack, with its bindings", async () => {
   const root = tempDir();
   try {
     const ledger = open(root);
     const { claimId, rows } = await released(ledger, root);
-    const [first, second] = rows as [Row, Row];
-    const settled = pick(first, SETTLED_FIELDS);
+    const first = rows[0]!;
     const r = ledger.echo(echoOf(first), T0 + 5);
-    assert.deepEqual(r, { claimId, idem: first.idem, already: false });
-    const after = ledger.rowsFor(A).find((x) => x.idem === first.idem)!;
-    assert.deepEqual(pick(after, ECHO_FIELDS), [T0 + 5, "canticle_ack", null, 0, "prince_encountered"]);
-    assert.deepEqual(pick(after, SETTLED_FIELDS), settled, "an ack never writes offered_* or seen_*");
-    assert.equal(after.status, "claimed");
-    // Only the named item: its sibling in the same result is untouched.
-    assert.deepEqual(ledger.rowsFor(A).find((x) => x.idem === second.idem), second);
-    // Durable: a fresh instance reads the echo back.
-    assert.deepEqual(pick(open(root).rowsFor(A).find((x) => x.idem === first.idem)!, ECHO_FIELDS), [T0 + 5, "canticle_ack", null, 0, "prince_encountered"]);
+    assert.equal(r.claimId, claimId);
+    assert.equal(r.already, false);
+    assert.match(r.encounterId, /^canticle-encounter:[0-9a-f-]{36}$/);
+    const enc = ledger.encountersFor(A);
+    assert.equal(enc.length, 1, "exactly one token receipt");
+    assert.deepEqual(Object.keys(enc[0]!).sort(), ENCOUNTER_FIELDS);
+    assert.deepEqual(enc[0], {
+      id: r.encounterId, layer: "prince_encountered", scope: "token",
+      session_key: A.sessionKey, session_id: A.sessionId, lifecycle_revision: A.lifecycleRevision,
+      cap_id: "cap-1", run_id: "run-wake-1", claim_id: claimId, nonce_sha256: sha256(NONCE),
+      ordered_by: "released_seen", echoed_at: T0 + 5, echo_kind: "canticle_ack", echo_boundary: null, echo_boundary_known: 0,
+    });
+    // No item or byte claim: the receipt names no item, rendered hash or source.
+    const text = JSON.stringify(enc);
+    for (const row of rows) {
+      assert.equal(text.includes(row.idem), false, "the receipt names an item");
+      assert.equal(text.includes(row.source.renderedSha256), false, "the receipt names an item's bytes");
+    }
+    assert.equal(text.includes(NONCE), false, "the receipt keeps only the nonce's sha256");
+    // Durable: a fresh instance reads it back; another incarnation never sees it.
+    assert.deepEqual(open(root).encountersFor(A), enc);
+    assert.deepEqual(ledger.encountersFor({ ...A, lifecycleRevision: "r-2" }), []);
+  } finally { removeDir(root); }
+});
+
+test("an ack leaves every item row unchanged: its layer stays model_seen, never prince_encountered, and no echo_* on it", async () => {
+  const root = tempDir();
+  try {
+    const ledger = open(root);
+    const { rows } = await released(ledger, root);
+    const before = ledger.rowsFor(A);
+    assert.ok(before.every((row) => row.layer === "model_seen"), "control: S5's stand-in made the rows model_seen");
+    ledger.echo(echoOf(rows[0]!), T0 + 5);
+    assert.deepEqual(ledger.rowsFor(A), before, "layer, offered_*, seen_* and echo_* as they were");
+    for (const row of open(root).rowsFor(A)) {
+      assert.equal(row.layer, "model_seen");
+      assert.deepEqual(pick(row, ECHO_FIELDS), [null, null, null, 0, "model_seen"]);
+    }
   } finally { removeDir(root); }
 });
 
@@ -162,15 +200,19 @@ test("heard() ⇔ claimed ∧ seen (item included) ∧ echoed, in one incarnatio
     ledger.echo(echoOf(a), T0 + 5);
     assert.equal(heard(a.idem), true, "claimed, seen and echoed");
     assert.equal(heard(b.idem), false, "an item not included in model input is never heard");
-    assert.throws(() => ledger.echo(echoOf(b), T0 + 6), /\bnot_seen\b/);
+    // b's ack names the same token: the result's receipt exists already, and b is still not seen.
+    assert.equal(ledger.echo(echoOf(b), T0 + 6).already, true);
     assert.equal(heard(b.idem), false);
     assert.equal(heard(a.idem, { ...A, lifecycleRevision: "r-2" }), false, "another incarnation never sees it heard");
     assert.equal(heard(a.idem, { ...A, sessionId: "s-2" }), false);
     assert.equal(heard("no-such-item"), false);
-    // heardOf is the same predicate over one row.
+    // heardOf is the same predicate over one row and the receipts.
     const rows = ledger.rowsFor(A);
-    assert.deepEqual(rows.map((r) => ledgerModule.heardOf(r)), rows.map((r) => r.idem === a.idem));
-    assert.equal(ledgerModule.heardOf({ ...rows.find((r) => r.idem === a.idem)!, seen_known: 0 }), false);
+    const enc = ledger.encountersFor(A);
+    const heardOf = ledgerModule.heardOf as unknown as (row: ExposureRow, encounters: readonly Encounter[]) => boolean;
+    assert.deepEqual(rows.map((r) => heardOf(r, enc)), rows.map((r) => r.idem === a.idem));
+    assert.equal(heardOf({ ...rows.find((r) => r.idem === a.idem)!, seen_known: 0 }, enc), false);
+    assert.equal(heardOf(rows.find((r) => r.idem === a.idem)!, []), false, "no receipt, not heard");
   } finally { removeDir(root); }
 });
 
@@ -196,7 +238,7 @@ test("negative: a wrong nonce, hash or item, or a guessed ack, is ack_unmatched 
       assert.throws(() => ledger.echo(echoOf(row, over), T0 + 5), /\back_unmatched\b/, name);
     }
     assert.equal(writes.n, n);
-    assert.ok(ledger.rowsFor(A).every((r) => r.echoed_at === null));
+    assert.deepEqual(ledger.encountersFor(A), []);
   } finally { removeDir(root); }
 });
 
@@ -215,24 +257,29 @@ test("negative: another session, incarnation, capability or run is ack_unmatched
     ] as [string, Partial<Echo>][]) {
       assert.throws(() => ledger.echo(echoOf(row, over), T0 + 5), /\back_unmatched\b/, name);
     }
-    assert.ok(ledger.rowsFor(A).every((r) => r.echoed_at === null));
+    assert.deepEqual(ledger.encountersFor(A), []);
   } finally { removeDir(root); }
 });
 
-test("negative: a duplicate ack is idempotent: one record, no second write or encounter", async () => {
+test("negative: a duplicate ack is idempotent: one token receipt, no second write or encounter", async () => {
   const root = tempDir();
   try {
     const writes: Writes = { n: 0, fail: null };
     const ledger = open(root, writes);
     const { claimId, rows } = await released(ledger, root);
-    const row = rows[0]!;
-    assert.deepEqual(ledger.echo(echoOf(row), T0 + 5), { claimId, idem: row.idem, already: false });
+    const [row, sibling] = rows as [Row, Row];
+    const first = ledger.echo(echoOf(row), T0 + 5);
+    assert.equal(first.already, false);
     const n = writes.n;
     const disk = readFileSync(fileOf(root), "utf8");
-    assert.deepEqual(ledger.echo(echoOf(row), T0 + 9), { claimId, idem: row.idem, already: true });
+    assert.deepEqual(ledger.echo(echoOf(row), T0 + 9), { claimId, encounterId: first.encounterId, already: true });
+    // An ack naming another item of the same result names the same token: still one receipt.
+    assert.deepEqual(ledger.echo(echoOf(sibling), T0 + 10), { claimId, encounterId: first.encounterId, already: true });
     assert.equal(writes.n, n, "a duplicate writes nothing");
     assert.equal(readFileSync(fileOf(root), "utf8"), disk);
-    assert.equal(ledger.rowsFor(A).find((r) => r.idem === row.idem)?.echoed_at, T0 + 5, "the first echo stands");
+    const enc = ledger.encountersFor(A);
+    assert.equal(enc.length, 1, "one receipt");
+    assert.equal(enc[0]?.echoed_at, T0 + 5, "the first stands");
   } finally { removeDir(root); }
 });
 
@@ -244,7 +291,7 @@ test("negative: a claim never released is claim_not_released, even with a seen r
     standInSeen(ledger, root, claimId);
     const row = ledger.rowsFor(A)[0]!;
     assert.throws(() => ledger.echo(echoOf(row), T0 + 5), /\bclaim_not_released\b/);
-    assert.equal(ledger.rowsFor(A)[0]?.echoed_at, null);
+    assert.deepEqual(ledger.encountersFor(A), []);
     assert.throws(() => ledger.markReleased(`canticle-claim:${"0".repeat(8)}-0000-0000-0000-${"0".repeat(12)}`), /claim_not_acknowledged/);
   } finally { removeDir(root); }
 });
@@ -257,7 +304,7 @@ test("negative: after a reload or a restart (the acknowledged set is gone) the a
     ledger.reload();
     assert.throws(() => ledger.echo(echoOf(rows[0]!), T0 + 5), /\bclaim_not_acknowledged\b/);
     assert.throws(() => open(root).echo(echoOf(rows[0]!), T0 + 5), /\bclaim_not_acknowledged\b/);
-    assert.ok(open(root).rowsFor(A).every((r) => r.echoed_at === null));
+    assert.deepEqual(open(root).encountersFor(A), []);
   } finally { removeDir(root); }
 });
 
@@ -272,7 +319,7 @@ test("negative: after supersede, reset or capability death the ack is claim_clos
       else if (close === "reset") ledger.reset(A, T0 + 2);
       else ledger.endCapability("cap-1", T0 + 2); // the rows were offered, so they stay claimed: the capability ended
       assert.throws(() => ledger.echo(echoOf(rows[0]!), T0 + 5), /\bclaim_closed\b/, close);
-      assert.ok(ledger.rowsFor(A).every((r) => r.echoed_at === null), close);
+      assert.deepEqual(ledger.encountersFor(A), [], close);
     } finally { removeDir(root); }
   }
 });
@@ -287,7 +334,8 @@ test("negative: a stopped ledger refuses (ledger_not_durable) and writes nothing
     // A failed write (known not to have landed) refuses that ack and keeps the instance usable.
     writes.fail = () => new Error("EIO");
     assert.throws(() => ledger.echo(echoOf(a), T0 + 5), /write failed/);
-    assert.equal(ledger.rowsFor(A).find((r) => r.idem === a.idem)?.echoed_at, null, "memory keeps what the disk has");
+    assert.deepEqual(ledger.encountersFor(A), [], "memory keeps what the disk has");
+    assert.deepEqual(open(root).encountersFor(A), []);
     // A write of unknown outcome stops the instance: every later ack refuses, writing nothing.
     writes.fail = () => new WriteOutcomeUnknown("rename unknown");
     assert.throws(() => ledger.echo(echoOf(a), T0 + 6), /\bledger_not_durable\b/);
@@ -315,21 +363,47 @@ test("negative: an ack cannot raise model_seen or any other field: the request i
     const after = ledger.rowsFor(A)[0]!;
     assert.deepEqual(pick(after, [...SETTLED_FIELDS, ...ECHO_FIELDS]), pick(row, [...SETTLED_FIELDS, ...ECHO_FIELDS]));
     assert.equal(after.layer, "durable_queued");
+    assert.deepEqual(ledger.encountersFor(A), []);
   } finally { removeDir(root); }
 });
 
-test("load refuses a row echoed with no model-seen receipt: an echo never stands above an unknown model_seen", async () => {
+test("load refuses an item row reading prince_encountered or carrying an echo, and a malformed token receipt", async () => {
   const root = tempDir();
   try {
-    await open(root).claim(request({}, [1]), T0);
-    const file = JSON.parse(readFileSync(fileOf(root), "utf8")) as { rows: Record<string, unknown>[] };
-    const put = (over: Obj): void => writeFileSync(fileOf(root), JSON.stringify({ ...file, rows: [{ ...file.rows[0], ...over }] }));
-    put({ offered_at: T0 + 1, echoed_at: T0 + 3, echo_kind: "canticle_ack", layer: "prince_encountered" });
-    assert.throws(() => open(root), /invalid canticle exposure ledger/);
-    put({ nonce_sha256: "not-a-hash" });
-    assert.throws(() => open(root), /invalid canticle exposure ledger/);
-    put({ offered_at: T0 + 1, seen_at: T0 + 2, seen_known: 1, model_input_sha256: H, echoed_at: T0 + 3, echo_kind: "canticle_ack", layer: "prince_encountered" });
-    assert.equal(open(root).rowsFor(A)[0]?.layer, "prince_encountered", "control: the same echo with its seen receipt loads");
+    const ledger = open(root);
+    const { rows } = await released(ledger, root);
+    ledger.echo(echoOf(rows[0]!), T0 + 5);
+    const file = JSON.parse(readFileSync(fileOf(root), "utf8")) as { rows: Record<string, unknown>[]; encounters: Record<string, unknown>[] };
+    assert.equal(file.encounters.length, 1, "the receipt is in the ledger file, beside the rows");
+    const put = (row: Obj, enc: Obj | null = {}): void => writeFileSync(fileOf(root), JSON.stringify({
+      ...file, rows: [{ ...file.rows[0], ...row }, file.rows[1]], encounters: enc === null ? [] : [{ ...file.encounters[0], ...enc }],
+    }));
+    const seen = { offered_at: T0 + 1, seen_at: T0 + 1, seen_known: 1, model_input_sha256: H };
+    const refused: [string, Obj, Obj | null][] = [
+      ["an item row reading prince_encountered", { ...seen, layer: "prince_encountered" }, {}],
+      ["an item row with an echo, even seen", { ...seen, echoed_at: T0 + 3, echo_kind: "canticle_ack", layer: "model_seen" }, {}],
+      ["an echo on an unseen row", { seen_at: null, seen_known: 0, model_input_sha256: null, offered_at: T0 + 1, echoed_at: T0 + 3, echo_kind: "canticle_ack", layer: "host_returned" }, {}],
+      ["a bad nonce hash on a row", { nonce_sha256: "not-a-hash" }, {}],
+      ["a receipt with an item-level layer", {}, { layer: "model_seen" }],
+      ["a receipt with an item scope", {}, { scope: "item" }],
+      ["a receipt naming an item", {}, { idem: rows[0]!.idem }],
+      ["a receipt missing a binding", {}, { nonce_sha256: undefined }],
+      ["a receipt for no claim in the ledger", {}, { claim_id: `canticle-claim:${"0".repeat(8)}-0000-0000-0000-${"0".repeat(12)}` }],
+      ["a receipt whose bindings differ from its claim's", {}, { lifecycle_revision: "r-2" }],
+      ["a receipt with another nonce", {}, { nonce_sha256: "cd".repeat(32) }],
+      ["a receipt with another echo kind", {}, { echo_kind: "hear" }],
+    ];
+    for (const [name, row, enc] of refused) {
+      put(row, enc);
+      assert.throws(() => open(root), /invalid canticle exposure ledger/, name);
+    }
+    writeFileSync(fileOf(root), JSON.stringify({ ...file, encounters: [file.encounters[0], { ...file.encounters[0], id: "canticle-encounter:00000000-0000-0000-0000-000000000000" }] }));
+    assert.throws(() => open(root), /invalid canticle exposure ledger/, "two receipts for one claim");
+    const { encounters: _e, ...noEncounters } = file;
+    writeFileSync(fileOf(root), JSON.stringify(noEncounters));
+    assert.throws(() => open(root), /invalid canticle exposure ledger/, "a file with no encounters list");
+    writeFileSync(fileOf(root), JSON.stringify(file));
+    assert.equal(open(root).encountersFor(A).length, 1, "control: the genuine file loads");
   } finally { removeDir(root); }
 });
 
@@ -357,7 +431,8 @@ function fake(over: Obj = {}, hooks: Hooks = {}): { cap: Obj; calls: string[] } 
       version: V, capId: "cap-1", pluginId: "canticle", pluginGeneration: "gen-1", agentId: "rune",
       sessionKey: DISCORD, sessionId: "s-1", lifecycleRevision: "r-1", runId: "run-wake-1",
       election: { chainId: "chain-1", hop: 1, electedAt: T0 - 1_000, originRunId: "run-0" },
-      bindingRevision: "bind-1", scope: { tool: "canticle_listen", view: "items" },
+      // 🪨's ruling (12-01): listen alone never authorizes an ack. These capabilities name both operations.
+      bindingRevision: "bind-1", scope: { tool: "canticle_listen", view: "items", ack: "canticle_ack" },
       ceiling: { tune, sha256: sha256(JSON.stringify(tune)) }, expiresAt: T0 + 3_600_000, ...over,
     }),
     async revalidate(): Promise<void> {
@@ -458,7 +533,10 @@ const rowsOf = (env: Env): Row[] => env.ledger().rowsFor(A) as Row[];
 const seenAll = (env: Env): void => {
   for (const id of new Set(rowsOf(env).filter((r) => r.status === "claimed").map((r) => r.claim_id))) standInSeen(env.ledger(), env.binding.root, id);
 };
-const noEcho = (env: Env): void => assert.ok(rowsOf(env).every((r) => r.echoed_at === null), "no row was echoed");
+const noEcho = (env: Env): void => {
+  assert.ok(rowsOf(env).every((r) => r.echoed_at === null), "no row was echoed");
+  assert.deepEqual(env.ledger().encountersFor(A), [], "no token receipt was written");
+};
 
 test("the result carries a per-result nonce; the ledger stores only its sha256; each item's ack line names its row", async () => {
   const env = await setup();
@@ -497,9 +575,14 @@ test("end to end: listen → (S5 stand-in: seen) → canticle_ack → echoed, to
     assert.match(r.content[0]?.text ?? "", /not that it was in model input/);
     assert.equal(r.details.canticle.already, false);
     assert.equal(r.details.canticle.echo_kind, "canticle_ack");
+    assert.equal(r.details.canticle.scope, "token");
     assert.equal(JSON.stringify(r).includes("E2E-PAYLOAD"), false, "an ack result carries no payload");
     const row = rowsOf(env)[0]!;
-    assert.deepEqual(pick(row, ECHO_FIELDS), [T0, "canticle_ack", null, 0, "prince_encountered"]);
+    assert.deepEqual(pick(row, ECHO_FIELDS), [null, null, null, 0, "model_seen"], "the item row keeps its own layer");
+    const enc = env.ledger().encountersFor(A);
+    assert.equal(enc.length, 1);
+    assert.deepEqual([enc[0]?.layer, enc[0]?.scope, enc[0]?.claim_id, enc[0]?.nonce_sha256, enc[0]?.echoed_at, enc[0]?.id],
+      ["prince_encountered", "token", row.claim_id, sha256(nonce), T0, r.details.canticle.encounter_id]);
     assert.equal(env.ledger().heard({ ...A, idem: a }), true);
   } finally { await env.close(); }
 });
@@ -565,6 +648,51 @@ test("negative (tool): another session's, a malformed, an expired, a revoked or 
   } finally { await env.close(); }
 });
 
+const LISTEN_ONLY = { tool: "canticle_listen", view: "items" };
+
+test("ack authority: a listen-only capability still pulls (S2 unchanged) but canticle_ack refuses it; one naming both acks", async () => {
+  const env = await setup();
+  try {
+    const a = surface(env, 1, "SCOPE-PAYLOAD");
+    await waitFor(() => env.binding.receiver.items.has(a), "the item");
+    const listenOnly = fake({ scope: LISTEN_ONLY });
+    const { nonce, acks } = await pull(env, listenOnly.cap);
+    assert.deepEqual(listenOnly.calls, ["revalidate", "revalidate", "assertCurrent"], "the S2 pull path, unchanged");
+    seenAll(env);
+    const n = env.writes.n;
+    const refused = fake({ scope: LISTEN_ONLY });
+    refusedAs(await ack(env, refused.cap, { nonce, ...acks[0]! }), "capability_scope");
+    assert.deepEqual(refused.calls, [], "refused before the host is asked: listen does not authorize ack");
+    assert.equal(env.writes.n, n);
+    noEcho(env);
+    // The same run's capability, naming both operations, acks.
+    const both = await ack(env, fake().cap, { nonce, ...acks[0]! });
+    assert.equal(both.details.ok, true, both.content[0]?.text);
+    assert.equal(env.ledger().encountersFor(A).length, 1);
+  } finally { await env.close(); }
+});
+
+test("ack authority: the scope's ack field is exactly \"canticle_ack\"; anything else is a malformed capability", async () => {
+  const env = await setup();
+  try {
+    const a = surface(env, 1, "SCOPEBAD-PAYLOAD");
+    await waitFor(() => env.binding.receiver.items.has(a), "the item");
+    const { nonce, acks } = await pull(env, fake().cap);
+    seenAll(env);
+    for (const scope of [
+      { ...LISTEN_ONLY, ack: true }, { ...LISTEN_ONLY, ack: "canticle_listen" }, { ...LISTEN_ONLY, ack: ["canticle_ack"] },
+      { ...LISTEN_ONLY, ack: "canticle_ack", extra: 1 }, { tool: "canticle_ack", view: "items" },
+    ]) {
+      refusedAs(await ack(env, fake({ scope }).cap, { nonce, ...acks[0]! }), "capability_invalid");
+      // The pull refuses the same malformed scope: there is no fallback either way.
+      const t = toolOf(env, "canticle_listen", ctxOf(fake({ scope, capId: "cap-bad" }).cap))!;
+      const r = await t.execute("call-bad", {});
+      assert.equal(r.details.canticle.refused, "capability_invalid", JSON.stringify(scope));
+    }
+    noEcho(env);
+  } finally { await env.close(); }
+});
+
 test("negative (tool): a wrong nonce, hash or item, or a guess, is ack_unmatched; a duplicate records one echo", async () => {
   const env = await setup();
   try {
@@ -588,9 +716,13 @@ test("negative (tool): a wrong nonce, hash or item, or a guess, is ack_unmatched
     const again = await ack(env, fake().cap, { nonce, ...x }, {}, "ack-2");
     assert.equal(again.details.ok, true, again.content[0]?.text);
     assert.equal(again.details.canticle.already, true);
+    const other = await ack(env, fake().cap, { nonce, ...y }, {}, "ack-3");
+    assert.equal(other.details.canticle.already, true, "another item of the same result names the same token");
     assert.equal(env.writes.n, m, "a duplicate ack writes nothing");
-    assert.equal(rowsOf(env).find((r) => r.idem === x.idem)?.echoed_at, T0, "one record: the first echo stands");
-    assert.equal(rowsOf(env).find((r) => r.idem === y.idem)?.echoed_at, null);
+    const enc = env.ledger().encountersFor(A);
+    assert.equal(enc.length, 1, "one token receipt");
+    assert.equal(enc[0]?.echoed_at, T0, "the first stands");
+    assert.ok(rowsOf(env).every((r) => r.echoed_at === null && r.layer === "model_seen"), "no item row moved");
   } finally { await env.close(); }
 });
 
@@ -651,7 +783,7 @@ test("negative (tool): a stopped ledger is ledger_not_durable; after its reload 
     assert.equal(env.writes.n, n, "nothing written while stopped");
     env.ledger().reload();
     refusedAs(await ack(env, fake().cap, { nonce, ...acks[1]! }), "claim_not_acknowledged");
-    assert.equal(rowsOf(env).find((r) => r.idem === acks[1]!.idem)?.echoed_at, null);
+    assert.ok(env.ledger().encountersFor(A).length <= 1, "at most the receipt whose write outcome was unknown");
   } finally { await env.close(); }
 });
 

@@ -530,10 +530,10 @@ test("B3 tampered rows: load refuses a layer or receipt flag its evidence does n
     }
     put(genuine);
     assertOnlyClaimed(open(root).rowsFor(A)[0]!);
-    // Every receipt with its evidence; a known boundary may be null (frond-ear: known, none read yet).
-    put({ ...genuine, ...seen, offer_boundary: "c-7", offer_boundary_known: 1, echoed_at: now + 3, echo_kind: "canticle_ack",
-      echo_boundary: null, echo_boundary_known: 1, layer: "prince_encountered" });
-    assert.equal(open(root).rowsFor(A)[0]?.layer, "prince_encountered");
+    // Every item-level receipt with its evidence; a known boundary may be null (frond-ear: known, none read yet). An
+    // item row never carries an echo or reads prince_encountered: canticle_ack's echo is a separate token receipt (S3).
+    put({ ...genuine, ...seen, offer_boundary: "c-7", offer_boundary_known: 1 });
+    assert.equal(open(root).rowsFor(A)[0]?.layer, "model_seen");
   } finally { removeDir(root); }
 });
 
