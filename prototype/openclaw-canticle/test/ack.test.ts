@@ -486,6 +486,52 @@ test("load: the other invariants the ack path keeps: seen only after an offer, o
   } finally { removeDir(root); }
 });
 
+// 🌿's N1 on df4b1ca4: heard() orders the echo after the item's own seen. A token receipt written before a sibling was
+// seen never makes that sibling heard; at load and at ack time, the seen row a receipt stands on was seen no later
+// than the receipt (seen_at <= echoed_at).
+test("N1: heard() needs the item seen no later than the receipt: a sibling seen after it is not heard", async () => {
+  for (const [name, bSeenAt, heardB] of [["b seen after the receipt", T0 + 9, false], ["b seen before the receipt", T0 + 2, true], ["b seen at the receipt", T0 + 5, true]] as const) {
+    const root = tempDir();
+    try {
+      const ledger = open(root);
+      const { claimId } = await ledger.claim(request(), T0);
+      ledger.markReleased(claimId);
+      const [a, b] = ledger.rowsFor(A) as [Row, Row];
+      standInSeen(ledger, root, claimId, [a.idem], T0 + 1);
+      if (bSeenAt <= T0 + 5) standInSeen(ledger, root, claimId, [b.idem], bSeenAt);
+      ledger.echo(echoOf(a), T0 + 5);
+      if (bSeenAt > T0 + 5) standInSeen(ledger, root, claimId, [b.idem], bSeenAt);
+      assert.equal(ledger.heard({ ...A, idem: a.idem }), true, name);
+      assert.equal(ledger.heard({ ...A, idem: b.idem }), heardB, name);
+      const rows = ledger.rowsFor(A);
+      const heardOf = ledgerModule.heardOf as unknown as (row: ExposureRow, encounters: readonly Encounter[]) => boolean;
+      assert.equal(heardOf(rows.find((r) => r.idem === b.idem)!, ledger.encountersFor(A)), heardB, `${name}: heardOf`);
+      // The later seen is still a valid file: the receipt stands on a, seen before it.
+      assert.equal(open(root).heard({ ...A, idem: b.idem }), heardB, `${name}: after a reload`);
+    } finally { removeDir(root); }
+  }
+});
+
+test("N1: at load and at ack, the seen row a receipt stands on was seen no later than the receipt", async () => {
+  const root = tempDir();
+  try {
+    const ledger = open(root);
+    const { claimId } = await ledger.claim(request(), T0);
+    ledger.markReleased(claimId);
+    const [a] = ledger.rowsFor(A) as [Row, Row];
+    // At ack time: the only seen row was seen after now (a clock step back, or a settlement from the future).
+    standInSeen(ledger, root, claimId, [a.idem], T0 + 9);
+    assert.throws(() => ledger.echo(echoOf(a), T0 + 5), /\bnot_seen\b/, "seen after the ack's own time");
+    ledger.echo(echoOf(a), T0 + 9);
+    const file = JSON.parse(readFileSync(fileOf(root), "utf8")) as { encounters: Record<string, unknown>[] } & Obj;
+    // At load: the receipt predates every seen row of its claim.
+    writeFileSync(fileOf(root), JSON.stringify({ ...file, encounters: [{ ...file.encounters[0], echoed_at: T0 + 8 }] }));
+    assert.throws(() => open(root), /invalid canticle exposure ledger/, "a receipt before any seen");
+    writeFileSync(fileOf(root), JSON.stringify({ ...file, encounters: [{ ...file.encounters[0], echoed_at: T0 + 9 }] }));
+    assert.equal(open(root).encountersFor(A).length, 1, "control: seen at the receipt's own time loads");
+  } finally { removeDir(root); }
+});
+
 // ------------------------------------------------------------------ binding and tool
 
 const DISCORD = A.sessionKey;
@@ -610,7 +656,8 @@ function refusedAs(r: ToolResult, reason: string): void {
 
 const rowsOf = (env: Env): Row[] => env.ledger().rowsFor(A) as Row[];
 const seenAll = (env: Env): void => {
-  for (const id of new Set(rowsOf(env).filter((r) => r.status === "claimed").map((r) => r.claim_id))) standInSeen(env.ledger(), env.binding.root, id);
+  // Settled at the binding's clock now, so before any ack that follows (🌿's N1: an echo counts only after a seen).
+  for (const id of new Set(rowsOf(env).filter((r) => r.status === "claimed").map((r) => r.claim_id))) standInSeen(env.ledger(), env.binding.root, id, undefined, env.clock.t);
 };
 const noEcho = (env: Env): void => {
   assert.ok(rowsOf(env).every((r) => r.echoed_at === null), "no row was echoed");
