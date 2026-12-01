@@ -3,6 +3,7 @@
 // belongs to one exact reader generation, never replayed to a successor.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
@@ -32,7 +33,7 @@ function request(over: Partial<ClaimRequest> = {}, seqs: number[] = [1, 2]): Cla
   const items = seqs.map((s) => source(s));
   const resultText = items.map((i) => i.rendered).join("\n");
   return {
-    ...A, capId: "cap-1", runId: "run-wake-1", toolCallId: "call-1",
+    ...A, capId: "cap-1", runId: "run-wake-1", toolCallId: "call-1", nonceSha256: sha256(`canticle-nonce:${randomUUID()}`),
     resultSha256: sha256(resultText), resultBytes: Buffer.byteLength(resultText), sources: items.map((i) => i.source), ...over,
   };
 }
@@ -146,7 +147,7 @@ test("vocabulary: a row carries frond-ear's claimed/offered/echoed fields, the m
     assert.deepEqual(Object.keys(row).sort(), [
       ...VOCABULARY,
       "claim_id", "session_key", "session_id", "lifecycle_revision", "cap_id", "run_id", "tool_call_id", "receiver_run",
-      "idem", "source", "result_sha256", "result_bytes", "status", "orphaned_at", "abandoned_at",
+      "idem", "source", "result_sha256", "result_bytes", "nonce_sha256", "status", "orphaned_at", "abandoned_at",
     ].sort());
     assert.equal(row.idem, one.source.idem);
     assert.deepEqual(row.source, ledgerModule.projectSource(one.source)); // a string ctype is kept as its sha256 (B2)

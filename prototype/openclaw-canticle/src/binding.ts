@@ -15,7 +15,7 @@ import {
   type ContinuingCounts, type ContinuingReaderCapability, capabilityRefusal, ceilingWithin, emptyCounts, ledgerReason,
 } from "./continuing-reader.ts";
 import { payloadSource, sha256 } from "./exposure.ts";
-import { ExposureLedger, type ExposureLedgerOptions } from "./exposure-ledger.ts";
+import { ExposureLedger, type ExposureLedgerOptions, type ExposureRow } from "./exposure-ledger.ts";
 import { DaemonLink } from "./daemon.ts";
 import { type Entry, type HeardEntry, Journal } from "./journal.ts";
 import { type HushOutcome, Outbox, OutboxClosed, type Row, type SingOutcome, isLive, shownState } from "./outbox.ts";
@@ -71,6 +71,8 @@ export type BindingOptions = {
   oc0Host?: Oc0Host;
   /** The continuing reader's exposure ledger options (tests replace its durable write). */
   exposure?: ExposureLedgerOptions;
+  /** A continuing-reader result's nonce (S3): 128 random bits by default; tests replace it. */
+  nonce?: () => string;
 };
 
 const STATE_V = "openclaw-canticle-state/1";
@@ -88,6 +90,8 @@ const CONTINUING_SCAN_MAX = 200;
 const CONTINUING_WITHHELD_SHOWN = 32;
 /** Claims one continuing pull may make: the first, and one re-claim of a reduced result (workorder S2). */
 const CONTINUING_CLAIMS_MAX = 2;
+/** A continuing-reader result's nonce, as canticle_ack takes it back. */
+const NONCE = /^canticle-nonce:[0-9a-f]{32}$/;
 const PLUGIN_ID = "canticle";
 /** Retract reasons that say the item expired (records.py RETRACT_REASONS). */
 const EXPIRY_REASONS = new Set(["expired", "held_expired"]);
@@ -107,6 +111,7 @@ export class Binding {
   readonly cfg: BindingConfig;
   readonly root: string;
   private readonly clock: () => number;
+  private readonly nonce: () => string;
   private readonly log: (msg: string) => void;
   private readonly lease: Lease;
   private readonly journal: Journal;
@@ -139,6 +144,7 @@ export class Binding {
     this.cfg = o.config;
     this.root = o.root;
     this.clock = o.clock ?? Date.now;
+    this.nonce = o.nonce ?? (() => `canticle-nonce:${randomBytes(16).toString("hex")}`);
     this.log = o.log ?? (() => undefined);
     this.tickMs = o.tickMs ?? 5_000;
     this.lease = new Lease(o.root);
@@ -968,14 +974,24 @@ export class Binding {
     }
     const rx = this.receiver.status();
     let unstable = 0;
+    // Each rendered result has its own nonce (S3); its claim keeps only the nonce's sha256. A result that releases
+    // nothing has none.
+    let nonce: string | null = null;
     const render = (): string => {
       counts.released = picked.length;
+      nonce = picked.length > 0 ? this.nonce() : null;
       const head = [
         `[canticle:listen] continuing reader, new for this session after ${this.cursor(after)}: ${picked.length} item(s) released${more ? ", more after these" : ""}; next=${this.cursor(unstable > 0 ? after : last)}`,
         `receive: ${rx.health}${rx.reasons.length > 0 ? ` (${rx.reasons.join(", ")})` : ""}; delivery: explicit read only`,
         `withheld, metadata only: expired_before_pull=${counts.expired_before_pull} withdrawn=${counts.withdrawn} carried=${counts.carried} gap=${counts.gap}; ` +
           `at release: expired=${counts.expired_at_release} withdrawn=${counts.withdrawn_at_release} carried=${counts.carried_at_release} gap=${counts.gap_at_release}${unstable > 0 ? ` unstable=${unstable}` : ""}`,
       ];
+      if (nonce !== null) {
+        head.push([
+          `[canticle:ack] nonce=${nonce}. After reading an item you may acknowledge it with canticle_ack, giving this nonce and the item's idem and renderedSha256 below. An ack records only that a later call named this token, not that the item was in model input.`,
+          ...picked.map(({ e, text }) => `ack idem=${e.frame.idem} renderedSha256=${sha256(text)}`),
+        ].join("\n"));
+      }
       return [...head, "", ...picked.map((x) => x.text)].join("\n\n").replace(/\n{3,}/g, "\n\n");
     };
     const incarnation = { sessionKey: c.sessionKey, sessionId: c.sessionId, lifecycleRevision: o.lifecycleRevision };
@@ -984,8 +1000,9 @@ export class Binding {
     let supersededAny = false;
     const claimOf = async (text: string): Promise<string | Result> => {
       try {
+        if (nonce === null) throw new Error("canticle exposure claim refused: the result has no nonce");
         const { claimId } = await ledger.claim({
-          ...incarnation, capId: d.capId, runId: d.runId, toolCallId: o.toolCallId,
+          ...incarnation, capId: d.capId, runId: d.runId, toolCallId: o.toolCallId, nonceSha256: sha256(nonce),
           resultSha256: sha256(text), resultBytes: Buffer.byteLength(text),
           sources: picked.map(({ e, text: rendered }) => payloadSource(e.frame, rendered, {
             run: e.run, source: e.source, journalSequence: e.seq, recordSequence: e.rec_seq,
@@ -1074,6 +1091,8 @@ export class Binding {
     st.checkpoints[ckey] = { seq: Math.max(st.checkpoints[ckey]?.seq ?? 0, through), at: now };
     trimOldest(st.checkpoints, CHECKPOINTS_MAX);
     this.saveState();
+    // The last step before the return: only a claim whose result is returned can take an ack (S3).
+    if (claimId !== null) ledger.markReleased(claimId);
     return {
       text,
       details: {
@@ -1096,20 +1115,126 @@ export class Binding {
     };
   }
 
+  /** canticle_ack (bc#161 Option A, S3): record a later model action's echo of one released item, by the result's nonce
+   * and the item's idem and rendered sha256, against the claim the ledger holds for exactly this reader generation,
+   * capability and run. It takes the same host capability as the pull: shape, descriptor against caller and configured
+   * reader, then revalidate() awaited, the binding running, expiresAt, the item still on air, assertCurrent()
+   * synchronously, and the ledger's durable write, with no await after revalidate(). The echo is token-only: it says a
+   * later call named this token, never that the item was in model input. It writes no offered_* or seen_*, and it is
+   * refused (not_seen) until host settlement (S5) has the item model-seen. Every refusal writes nothing, except a write
+   * of unknown outcome, which says so. Runs in turn with the continuing pulls, never between a pull's claim and release. */
+  ackContinuing(
+    c: Caller,
+    p: Obj,
+    o: { capability: unknown; lifecycleRevision: string | null; agentId: string | null },
+  ): Promise<Result> {
+    const run = this.continuingFlight.then(() => this.ackOnce(c, p, o));
+    this.continuingFlight = run.catch(() => undefined);
+    return run;
+  }
+
+  private async ackOnce(
+    c: Caller,
+    p: Obj,
+    o: { capability: unknown; lifecycleRevision: string | null; agentId: string | null },
+  ): Promise<Result> {
+    const tool = "canticle_ack";
+    const ledger = this.exposure;
+    const reader = this.cfg.listen.continuingReader;
+    if (this.state === null || !this.running) return this.refuse(tool, "not_running", "the canticle service is not running");
+    if (reader === null || ledger === null) {
+      return this.refuse(tool, "continuing_reader_not_configured", "this binding has no listen.continuingReader, so it takes no ack");
+    }
+    const invalid = capabilityRefusal(o.capability, PLUGIN_ID);
+    if (invalid !== null) return this.refuse(tool, "capability_invalid", `the continuing-reader capability is malformed (${invalid}); there is no fallback`);
+    const cap = o.capability as ContinuingReaderCapability;
+    const d = cap.descriptor;
+    if (c.anonymous || c.subagent || c.sessionId === null || o.lifecycleRevision === null ||
+      d.sessionKey !== c.sessionKey || d.sessionId !== c.sessionId || d.lifecycleRevision !== o.lifecycleRevision ||
+      (o.agentId !== null && d.agentId !== o.agentId) || !c.sessionKey.startsWith(`agent:${d.agentId}:`)) {
+      return this.refuse(tool, "capability_mismatch", "the capability was minted for another session, generation or agent");
+    }
+    if (c.sessionKey !== reader.sessionKey) {
+      return this.refuse(tool, "continuing_reader_not_configured", "this session is not this binding's listen.continuingReader");
+    }
+    const keys = Object.keys(p).sort().join(",");
+    if (keys !== "idem,nonce,renderedSha256" || typeof p.nonce !== "string" || !NONCE.test(p.nonce) ||
+      typeof p.idem !== "string" || p.idem.length === 0 || p.idem.length > 512 ||
+      typeof p.renderedSha256 !== "string" || !/^[0-9a-f]{64}$/.test(p.renderedSha256)) {
+      return this.refuse(tool, "bad_param", "canticle_ack takes exactly nonce, idem and renderedSha256 from a continuing-reader result");
+    }
+    const generation = [d.sessionKey, d.sessionId, d.lifecycleRevision, d.runId].join("\0");
+    const prior = this.capIds.get(d.capId);
+    if (prior !== undefined && prior !== generation) {
+      return this.refuse(tool, "capability_reused", "this capability id was presented for another generation or run");
+    }
+    try {
+      await cap.revalidate();
+    } catch {
+      return this.refuse(tool, "capability_not_current", "the host no longer holds this capability current");
+    }
+    // From here to the write, nothing awaits.
+    if (this.state === null || !this.running) return this.refuse(tool, "not_running", "the canticle service stopped");
+    const now = this.clock();
+    if (d.expiresAt <= now) return this.refuse(tool, "capability_not_current", "the capability has expired");
+    const req = {
+      sessionKey: c.sessionKey, sessionId: c.sessionId, lifecycleRevision: o.lifecycleRevision, capId: d.capId, runId: d.runId,
+      nonce: p.nonce, idem: p.idem, renderedSha256: p.renderedSha256,
+    };
+    let row: ExposureRow;
+    try {
+      row = ledger.echoTarget(req);
+    } catch (err) {
+      return this.refuse(tool, ledgerReason(err) ?? "exposure_unavailable", ackRefusal(ledgerReason(err)));
+    }
+    const air = this.airOfItem(row.idem, row.source.times.local_expiry_at, now);
+    if (air.state !== "on_air") {
+      return this.refuse(tool, "item_not_on_air", `the item is ${air.state} now; an ack is taken only while the item is on air`);
+    }
+    try {
+      cap.assertCurrent();
+    } catch {
+      return this.refuse(tool, "capability_not_current", "the capability is no longer current");
+    }
+    let out: { claimId: string; idem: string; already: boolean };
+    try {
+      out = ledger.echo(req, now);
+    } catch (err) {
+      const reason = ledgerReason(err);
+      if (reason === "ledger_not_durable" && !ledger.durable) {
+        // This ack's own write stopped the ledger: it may be on disk. Say so rather than "nothing changed".
+        this.counts.refused += 1;
+        const detail = "the ledger's write outcome is unknown, so this ack may or may not be recorded; the ledger takes nothing more until it is reloaded";
+        return { text: `[canticle:refused] ${tool}: ${reason}: ${detail}.`, details: { ok: false, refused: reason, detail } };
+      }
+      return this.refuse(tool, reason ?? "exposure_unavailable", ackRefusal(reason));
+    }
+    return {
+      text: `[canticle:ack] ${out.already ? "already recorded" : "recorded"}: item ${out.idem}, echo_kind canticle_ack. ` +
+        "This is a token-level echo only: a later call named this result's nonce with the item's id and hash. It says the " +
+        "prince encountered that token, not that it was in model input, read or understood.",
+      details: { ok: true, claim_id: out.claimId, idem: out.idem, already: out.already, echo_kind: "canticle_ack", scope: "token" },
+    };
+  }
+
   /** Where a journaled item stands now: withdrawn or expired by what the journal holds, whichever page holds it;
    * otherwise on air, carried or absent by the current view. Never on air without a current view that holds it.
    * A retract for expiry is the daemon's word that the item expired, even when it comes before the item's local
    * expiry, as the receiver already takes it: the item expired at whichever came first (#108). */
   private airOf(e: HeardEntry, now: number): Air {
-    const w = this.journal.withdrawal(e.frame.idem);
-    const expiry = e.frame.times.local_expiry_at;
+    return this.airOfItem(e.frame.idem, e.frame.times.local_expiry_at, now);
+  }
+
+  /** airOf() by an item's idem and local expiry, as a ledger row keeps them (canticle_ack, S3). */
+  private airOfItem(idem: string, expiry: number, now: number): Air {
+    const w = this.journal.withdrawal(idem);
     if (w !== null) {
       return EXPIRY_REASONS.has(w.reason) ? { state: "expired", at: Math.min(w.at, expiry) } : { state: "withdrawn", reason: w.reason, at: w.at };
     }
     if (expiry <= now) {
       return { state: "expired", at: expiry };
     }
-    const item = this.receiver.items.get(e.frame.idem);
+    const item = this.receiver.items.get(idem);
     if (item === undefined) {
       return { state: "not_in_view" };
     }
@@ -1658,4 +1783,17 @@ function trimOldest(m: Record<string, { at: number }>, max: number): boolean {
     delete m[k];
   }
   return true;
+}
+
+/** Why the ledger refused an ack, in words; the token itself is the refusal reason. */
+function ackRefusal(reason: string | null): string {
+  switch (reason) {
+    case "ack_unmatched": return "no released item of this reader, capability and run matches that nonce, item and hash";
+    case "claim_not_acknowledged": return "the exposure ledger was reloaded or restarted since that claim, so it takes no ack for it";
+    case "claim_not_released": return "that claim's result was never returned";
+    case "claim_closed": return "that claim is closed (superseded, reset, or its capability ended)";
+    case "not_seen": return "no model-input receipt holds this item yet; an ack is taken only after host settlement records it seen";
+    case "ledger_not_durable": return "the exposure ledger stopped after a write of unknown outcome and takes nothing until it is reloaded";
+    default: return "the exposure ledger did not take the ack";
+  }
 }

@@ -640,7 +640,11 @@ test("negative (tool): a stopped ledger is ledger_not_durable; after its reload 
     const { nonce, acks } = await pull(env, fake().cap);
     seenAll(env);
     env.writes.fail = () => new WriteOutcomeUnknown("rename unknown");
-    refusedAs(await ack(env, fake().cap, { nonce, ...acks[0]! }), "ledger_not_durable");
+    // The ack whose own write stopped the ledger says its outcome is unknown, never "nothing changed".
+    const unknown = await ack(env, fake().cap, { nonce, ...acks[0]! });
+    assert.equal(unknown.details.canticle.refused, "ledger_not_durable");
+    assert.match(unknown.content[0]?.text ?? "", /^\[canticle:refused\] canticle_ack: ledger_not_durable: .*may or may not be recorded/);
+    assert.equal(/Nothing changed/.test(unknown.content[0]?.text ?? ""), false);
     env.writes.fail = null;
     const n = env.writes.n;
     refusedAs(await ack(env, fake().cap, { nonce, ...acks[1]! }), "ledger_not_durable");

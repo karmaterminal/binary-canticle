@@ -102,7 +102,7 @@
     }
   },
   "contracts": {
-    "tools": ["canticle_listen", "canticle_status", "canticle_mute", "canticle_discover", "canticle_sing", "canticle_hush", "canticle_outbox"]
+    "tools": ["canticle_listen", "canticle_status", "canticle_mute", "canticle_discover", "canticle_sing", "canticle_hush", "canticle_outbox", "canticle_ack"]
   },
   "toolMetadata": {
     "canticle_listen": { "optional": true },
@@ -111,6 +111,7 @@
     "canticle_discover": { "optional": true },
     "canticle_sing": { "optional": true },
     "canticle_hush": { "optional": true },
-    "canticle_outbox": { "optional": true }
+    "canticle_outbox": { "optional": true },
+    "canticle_ack": { "optional": true }
   }
 }

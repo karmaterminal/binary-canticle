@@ -68,10 +68,12 @@ Contents: [Phases](#phases) · [How it fits](#how-it-fits) · [Tools](#tools) ·
 
 ## Tools
 
-All seven are **optional** tools: a session gets one only when OpenClaw's tool policy allows it. Each acts on the
+All eight are **optional** tools: a session gets one only when OpenClaw's tool policy allows it. Each acts on the
 binding of the plugin instance that registered it. The publish tools are not offered at all unless
 `publish.enabled` is true, never to a sub-agent session (`subagent:…` or `agent:ID:subagent:…`, §15.5), and
-never to a call that names no session.
+never to a call that names no session. `canticle_ack` is offered only to a call whose tool context carries the host's
+continuing-reader capability (bc#161 S3), never to a sub-agent or a call that names no session; without the
+capability the offered tools are the seven above, unchanged.
 
 | Tool | Parameters | Result |
 |---|---|---|
@@ -82,6 +84,7 @@ never to a call that names no session.
 | `canticle_sing` | `stream`, `payload` (required; text, at most 800 bytes); `class`; `stateKey`; `purpose` (at most 128 bytes); `ttlSeconds` (only shortens); `idempotencyKey` | `status`, `item`, `duplicate`, `state`; once on air `expiresAt`, `effective`, `onAir: {epoch, seq}`; `retryAfterMs` with `budget_exhausted`; `reason` |
 | `canticle_hush` | `item`: an outbox row id | `status`, and the row |
 | `canticle_outbox` | `rows`: `live` (default) or `all` | rows newest first (at most 50), each with the payload's sha256 and size, never the payload |
+| `canticle_ack` | `nonce`, `idem`, `renderedSha256` (all required), from a continuing-reader result's ack lines | `claim_id`, `idem`, `already`, `echo_kind: "canticle_ack"`, `scope: "token"`. See [canticle_ack](#canticle_ack-bc161-option-a-s3). |
 
 - **Ids name their binding**, so a binding can tell its own from another's: cursors `j:BINDING:JOURNAL:SEQ`,
   mutes `mute:BINDING:N`, outbox rows `out:BINDING:N`.
@@ -186,8 +189,44 @@ context as `continuingReader`. `src/continuing-reader.ts` holds its type and the
   with no change goes on: the ledger's `assertReleasable` (`ledger_not_durable`, `claim_not_acknowledged`,
   `claim_closed`) and the capability's `assertCurrent()` run synchronously, immediately before the return. A
   refusal after a claim releases nothing; the claim stays unoffered until the capability's death closes it.
+- **The nonce (S3).** A result that releases items carries a per-result nonce (`canticle-nonce:` and 32 hex digits)
+  on its `[canticle:ack]` line, and one `ack idem=… renderedSha256=…` line per released item. The nonce is in the text
+  only, never in `details`; the claim keeps only its sha256 (`nonce_sha256`). A re-claim renders a new nonce, so a
+  superseded claim's nonce is never returned. Once the result is returned, the claim is marked released (in memory,
+  like the acknowledged set).
 - **What it is not.** A tool return is not an offer, model input or encounter: those are S5's host settlement and
   S3's `canticle_ack`. There is no wake, no push and no second scheduler.
+
+#### `canticle_ack` (bc#161 Option A, S3)
+
+A later model action in the same run acknowledges one released item by naming the result's `nonce` and the item's
+`idem` and `renderedSha256`. The ledger records it on that item's row as `echoed_at`, `echo_kind: "canticle_ack"`,
+`echo_boundary: null`, `echo_boundary_known: 0` (the plugin sees no compaction boundary).
+
+- **What it proves.** RFC-0002 §0.5's prince-encountered layer **for that token only**: a later call named this
+  result's nonce with the item's id and hash. It never says the item was in model input, read or understood, and it
+  writes no `offered_*` or `seen_*`. An ack that names any other field (`layer`, `seen`, `model_seen`, …) is
+  `bad_param`.
+- **Ack before seen is `not_seen`.** The ack is taken only on a row host settlement (S5) has already recorded as
+  model-seen with this item included. S5 is not built, so until it is, every ack is refused `not_seen`, and the
+  ledger refuses to load a row echoed without a seen receipt. An echo therefore never stands above an unknown
+  `model_seen`.
+- **heard().** `ExposureLedger.heard({sessionKey, sessionId, lifecycleRevision, idem})` is claimed ∧ seen (this item
+  included) ∧ echoed, on one row of exactly that incarnation; `heardOf(row)` is the same predicate for one row. A
+  row closed unoffered is never heard.
+- **Bound to the exact claim.** The capability is checked as for the pull (`capability_invalid`,
+  `capability_mismatch`, `capability_reused`, `revalidate()` awaited, `capability_not_current` on expiry), then,
+  with nothing awaited, the ledger finds the one row of this caller's incarnation, the capability's `capId` and
+  `runId`, the nonce's hash, the idem and the rendered hash. In order, it refuses: no such row (`ack_unmatched`: a
+  wrong nonce, item or hash, another session, generation, capability or run, and a guess read the same); a claim
+  this instance did not commit, so after a reload or restart (`claim_not_acknowledged`); a claim whose result was
+  never returned (`claim_not_released`); a claim superseded, reset or whose capability ended (`claim_closed`); and
+  `not_seen`. Then the item must be on air now (`item_not_on_air`: withdrawn, expired, carried or out of view), and
+  `assertCurrent()` runs synchronously before the write.
+- **Durable and idempotent.** The echo is written through the ledger's atomic write. A failed write refuses it and
+  changes nothing; a write of unknown outcome stops the ledger (`ledger_not_durable`), and that ack's refusal says
+  it may or may not be recorded. A repeat of a recorded ack returns `already: true` and writes nothing: one record,
+  no second encounter. Acks run in turn with the continuing pulls.
 
 ### The sing and hush results
 
@@ -416,7 +455,7 @@ For full heard text, add the exact session to `listen.payloadSessions` and use `
 | `listen.subscriptions` | `[]` | At most 64 unique exact `sessionKey` entries, each with 1–16 `tune` patterns using the `listen.tune` grammar. No wildcard session keys. Read scope is empty unless explicitly configured; binding-global ingestion is unchanged. |
 | `listen.includeSelf` | `false` | Show this binding's own subscribed items in reads by default. |
 | `listen.payloadSessions` | `[]` | Canonical exact session keys that may read heard text when the host route resolver is available. Wildcards, prefixes, uppercase spelling and every agent's shared main key (`agent:<id>:<session.mainKey>`, default `main`) are refused (at most 64). |
-| `listen.continuingReader` | none | `{ sessionKey }`: the one session that may read payload with a host-minted continuing-reader capability. See [Continuing-reader mode](#continuing-reader-mode-bc161-option-a-s2). |
+| `listen.continuingReader` | none | `{ sessionKey }`: the one session that may read payload with a host-minted continuing-reader capability, and acknowledge it with `canticle_ack`. See [Continuing-reader mode](#continuing-reader-mode-bc161-option-a-s2). |
 | `journal.maxEntries`, `maxBytes`, `maxAgeHours` | 5 000, 8 MiB, 24 | See [Bounds](#bounds). |
 | `publish.enabled` | `false` | Needs `station` and `publish.socket`. Not before P2, and where the Gateway shares a uid with another station's owner, not before each station runs as its own user (#95, #99). |
 | `publish.socket`, `publish.uid` | none, this process's uid | The station's control socket and the uid that must own it. |

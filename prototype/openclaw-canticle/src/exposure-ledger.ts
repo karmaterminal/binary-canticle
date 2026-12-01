@@ -1,15 +1,16 @@
 // The continuing reader's own pending/ack exposure ledger (bc#161 Option A, slice S1), under the binding's state root
 // beside the OC-0 slot ledger. A claim is RFC-0002 §0.5's durable-queued layer for one exact reader generation: its
 // rows are on disk before the claim resolves, so before any payload byte can be returned. It never synthesizes a later
-// layer. Offered and seen are host settlement (S5), echoed is a later model action's ack (S3, token-only), and nothing
-// here writes them. Field names follow frond-ear's custody columns (claimed/offered/echoed, boundaries with `*_known`
+// layer. Offered and seen are host settlement (S5), and nothing here writes them. Echoed is a later model action's ack
+// (S3, canticle_ack, token-only): echo() writes it, and only on a row S5 has already settled as model-seen. Field names follow frond-ear's custody columns (claimed/offered/echoed, boundaries with `*_known`
 // flags) so the two seats' receipts compare row for row; frond-ear has no model-seen column, so `seen_*` is new.
 // Rows keep hashes and provenance only, never payload bytes: a source is checked strictly, then stored as a projection.
 // A write whose outcome is unknown stops the instance (ledger_not_durable) until reload(). A reset() or endCapability()
 // that threw ledger_not_durable may not be on disk: reload() does not replay it, so re-issue it after reload(). Until
 // then its rows read back as claimed (nothing from before the stop is releasable), and a new claim under that
 // capability is accepted here: refusing it is the host capability's revalidation (S4).
-// S2 wires it to canticle_listen's continuing-reader mode (binding.ts listenContinuing).
+// S2 wires it to canticle_listen's continuing-reader mode (binding.ts listenContinuing); S3 to canticle_ack (binding.ts
+// ackContinuing). A claim keeps its result's nonce only as sha256: the nonce itself is in the result text alone.
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { type PayloadSource, sha256 } from "./exposure.ts";
@@ -42,6 +43,8 @@ export type ClaimRequest = Incarnation & {
   capId: string;
   runId: string;
   toolCallId: string;
+  /** sha256 of the per-result nonce the result text carries (S3). The nonce itself never reaches the ledger. */
+  nonceSha256: string;
   resultSha256: string;
   resultBytes: number;
   sources: readonly PayloadSource[];
@@ -69,6 +72,8 @@ export type ExposureRow = {
   source: StoredSource;
   result_sha256: string;
   result_bytes: number;
+  /** sha256 of the result's nonce; canticle_ack names the nonce, and only its hash is kept. */
+  nonce_sha256: string;
   status: RowStatus;
   orphaned_at: number | null;
   abandoned_at: number | null;
@@ -88,7 +93,7 @@ export type ExposureRow = {
 
 const ROW_FIELDS = [
   "claim_id", "session_key", "session_id", "lifecycle_revision", "cap_id", "run_id", "tool_call_id", "receiver_run",
-  "idem", "source", "result_sha256", "result_bytes", "status", "orphaned_at", "abandoned_at", "claimed_at",
+  "idem", "source", "result_sha256", "result_bytes", "nonce_sha256", "status", "orphaned_at", "abandoned_at", "claimed_at",
   "offered_at", "offer_boundary", "offer_boundary_known", "seen_at", "seen_known", "model_input_sha256",
   "echoed_at", "echo_kind", "echo_boundary", "echo_boundary_known", "layer",
 ].sort();
@@ -257,6 +262,7 @@ function claimRefusal(r: ClaimRequest): string | null {
     return "not bound to a full reader generation";
   }
   if (!isHex64(r.resultSha256) || !isTime(r.resultBytes) || r.resultBytes < 0) return "bad result hash";
+  if (!isHex64(r.nonceSha256)) return "bad nonce hash";
   if (!Array.isArray(r.sources) || r.sources.length === 0) return "no sources";
   if (r.sources.length > ROW_MAX) return "too many sources";
   for (const s of r.sources) {
@@ -282,8 +288,10 @@ function consistent(r: ExposureRow): boolean {
     : r.seen_at === null && r.model_input_sha256 === null;
   // A known boundary may be null (frond-ear's "known: none read yet"); an unknown one carries no value.
   const offer = r.offer_boundary_known === 1 ? r.offered_at !== null : r.offer_boundary === null;
+  // An echo is taken only on a row already model-seen (S3: ack before seen is not_seen), so an echo never stands on an
+  // unknown model_seen.
   const echo = (r.echoed_at === null) === (r.echo_kind === null) && (r.echo_kind === null || r.echo_kind === "canticle_ack") &&
-    (r.echo_boundary_known === 1 ? r.echoed_at !== null : r.echo_boundary === null);
+    (r.echo_boundary_known === 1 ? r.echoed_at !== null : r.echo_boundary === null) && (r.echoed_at === null || r.seen_known === 1);
   const status = r.status === "claimed" ? r.orphaned_at === null && r.abandoned_at === null
     : r.status === "orphaned_incarnation" ? r.orphaned_at !== null && r.abandoned_at === null
     : r.status === "superseded" ? r.orphaned_at === null && r.abandoned_at !== null && r.offered_at === null
@@ -295,7 +303,7 @@ function validRow(r: unknown): r is ExposureRow {
   if (!isObj(r) || Object.keys(r).sort().join("\0") !== ROW_FIELDS.join("\0")) return false;
   const typed = [r.claim_id, r.session_key, r.session_id, r.lifecycle_revision, r.cap_id, r.run_id, r.tool_call_id, r.receiver_run, r.idem].every(isId) &&
     storedRefusal(r.source) === null && (r.source as StoredSource).idem === r.idem && (r.source as StoredSource).receiver.run === r.receiver_run &&
-    typeof r.result_sha256 === "string" && HEX64.test(r.result_sha256) && isTime(r.result_bytes) &&
+    typeof r.result_sha256 === "string" && HEX64.test(r.result_sha256) && isTime(r.result_bytes) && isHex64(r.nonce_sha256) &&
     typeof r.status === "string" && STATUSES.includes(r.status) &&
     orNull(r.orphaned_at, isTime) && orNull(r.abandoned_at, isTime) &&
     closedUnoffered(r.status) === (r.abandoned_at !== null) &&
@@ -324,6 +332,19 @@ function matches(row: ExposureRow, k: RowKey): boolean {
     (k.receiverRun === undefined || row.receiver_run === k.receiverRun);
 }
 
+/** heard() for one row (workorder §5): claimed (every row is a claim), seen with this item included (S5's settlement
+ * on this item's row), and echoed by canticle_ack, all on this row of one incarnation. A row closed unoffered is never
+ * heard. An echo says only that a later call named the token; the item's encounter stays unknown. */
+export function heardOf(r: Pick<ExposureRow, "status" | "seen_known" | "echoed_at" | "echo_kind">): boolean {
+  return !closedUnoffered(r.status) && r.seen_known === 1 && r.echoed_at !== null && r.echo_kind === "canticle_ack";
+}
+
+/** What canticle_ack presents: the exact reader generation and capability run (from the host's capability, never from
+ * the call), and the result's nonce with one item's idem and rendered sha256 (from the call). Nothing else: a request
+ * naming any other field (a layer, a seen flag) is refused. */
+export type EchoRequest = Incarnation & { capId: string; runId: string; nonce: string; idem: string; renderedSha256: string };
+const ECHO_KEYS = ["sessionKey", "sessionId", "lifecycleRevision", "capId", "runId", "nonce", "idem", "renderedSha256"].sort().join("\0");
+
 export class ExposureLedger {
   private readonly path: string;
   private readonly binding: string;
@@ -337,6 +358,9 @@ export class ExposureLedger {
    * before the stop whose death or reset may not have reached the disk. Such a row closes abandoned_unoffered when its
    * capability's death is (re-)issued. */
   private readonly acknowledged = new Set<string>();
+  /** Acknowledged claims whose result the consumer returned (markReleased, S3). In memory only and emptied by reload():
+   * an ack is taken only for a claim this instance released. */
+  private readonly released = new Set<string>();
 
   constructor(root: string, binding: string, options: ExposureLedgerOptions = {}) {
     this.path = join(root, "exposure-ledger.json");
@@ -360,6 +384,7 @@ export class ExposureLedger {
    * a reset() or endCapability() that threw ledger_not_durable must be re-issued by its caller after this returns. */
   reload(): void {
     this.acknowledged.clear();
+    this.released.clear();
     this.load();
     this.stopped = false;
   }
@@ -413,6 +438,7 @@ export class ExposureLedger {
     const open = new Set(this.data.rows.filter((row) => sameIncarnation(row, r) && row.cap_id === r.capId && row.run_id === r.runId &&
       row.tool_call_id === r.toolCallId && (row.status === "claimed" || row.status === "orphaned_incarnation")).map((row) => row.idem));
     if (sources.some((s) => open.has(s.idem))) throw new Error("canticle exposure claim refused: duplicate claim");
+    if (this.data.rows.some((row) => row.nonce_sha256 === r.nonceSha256)) throw new Error("canticle exposure claim refused: duplicate nonce");
     if (this.data.rows.length + r.sources.length > ROW_MAX) throw new Error("canticle exposure ledger is full");
     const claimId = `canticle-claim:${randomUUID()}`;
     const rows = sources.map((s): ExposureRow => ({
@@ -428,6 +454,7 @@ export class ExposureLedger {
       source: s,
       result_sha256: r.resultSha256,
       result_bytes: r.resultBytes,
+      nonce_sha256: r.nonceSha256,
       status: "claimed",
       orphaned_at: null,
       abandoned_at: null,
@@ -471,6 +498,64 @@ export class ExposureLedger {
       return { ...row, status: "superseded" as const, abandoned_at: now };
     });
     if (changed) this.commit(rows);
+  }
+
+  /** The consumer returned `claimId`'s result (S3). Called synchronously after assertReleasable() and the capability's
+   * final guard passed, as the last step before the return; it cannot fail there. Only a released claim takes an ack. */
+  markReleased(claimId: string): void {
+    if (!this.acknowledged.has(claimId)) throw new Error("canticle exposure claim_not_acknowledged: this instance holds no result for that claim");
+    this.released.add(claimId);
+  }
+
+  /** The row canticle_ack names, or a refusal naming why, writing nothing. In order: the request is exactly an
+   * EchoRequest (`bad ack`); one row of exactly this incarnation, capability and run has this nonce's hash, idem and
+   * rendered hash (`ack_unmatched`: a wrong nonce, item or hash, another reader, generation, capability or run, and a
+   * guess all read the same); this instance committed the claim (`claim_not_acknowledged`, so not after a reload or a
+   * restart) and released it (`claim_not_released`); the row is still claimed and its capability not ended
+   * (`claim_closed`); and, unless it is already echoed, S5 settled it model-seen (`not_seen`). A copy. */
+  echoTarget(r: EchoRequest): ExposureRow {
+    this.live();
+    if (!isObj(r) || Object.keys(r).sort().join("\0") !== ECHO_KEYS ||
+      ![r.sessionKey, r.sessionId, r.lifecycleRevision, r.capId, r.runId, r.nonce, r.idem].every(isId) || !isHex64(r.renderedSha256)) {
+      throw new Error("canticle exposure ack refused: bad ack");
+    }
+    const nonceSha256 = sha256(r.nonce);
+    const row = this.data.rows.find((x) => sameIncarnation(x, r) && x.cap_id === r.capId && x.run_id === r.runId &&
+      x.nonce_sha256 === nonceSha256 && x.idem === r.idem && x.source.renderedSha256 === r.renderedSha256);
+    if (row === undefined) throw new Error("canticle exposure ack_unmatched: no released item of this reader matches that nonce, item and hash");
+    if (!this.acknowledged.has(row.claim_id)) throw new Error("canticle exposure claim_not_acknowledged: this instance holds no result for that claim");
+    if (!this.released.has(row.claim_id)) throw new Error("canticle exposure claim_not_released: this instance never returned that claim's result");
+    if (row.status !== "claimed" || this.data.ended.some(([capId]) => capId === row.cap_id)) {
+      throw new Error("canticle exposure claim_closed: the claim is no longer open");
+    }
+    if (row.echoed_at === null && row.seen_known !== 1) {
+      throw new Error("canticle exposure not_seen: no model-input receipt holds this item yet (host settlement, S5)");
+    }
+    return structuredClone(row);
+  }
+
+  /** Record canticle_ack's echo on the row echoTarget() names: `echoed_at`, `echo_kind: "canticle_ack"`, the boundary
+   * unknown (the plugin sees no compaction boundary), and the layer its evidence backs. It never writes `offered_*` or
+   * `seen_*`. Idempotent: a row already echoed is returned as `already`, with no write and no second encounter.
+   * Durable through commit(): a failed write refuses it, and a write of unknown outcome stops the instance. */
+  echo(r: EchoRequest, now: number): { claimId: string; idem: string; already: boolean } {
+    const target = this.echoTarget(r);
+    if (!isTime(now)) throw new Error("canticle exposure ack refused: bad clock");
+    if (target.echoed_at !== null) return { claimId: target.claim_id, idem: target.idem, already: true };
+    const rows = this.data.rows.map((row) => {
+      if (row.claim_id !== target.claim_id || row.idem !== target.idem) return row;
+      const echoed = { ...row, echoed_at: now, echo_kind: "canticle_ack", echo_boundary: null, echo_boundary_known: 0 as const };
+      return { ...echoed, layer: layerOf(echoed) };
+    });
+    this.commit(rows);
+    return { claimId: target.claim_id, idem: target.idem, already: false };
+  }
+
+  /** heard() for one item in exactly this incarnation: some row of it is heardOf. Another incarnation's rows never count. */
+  heard(k: Incarnation & { idem: string }): boolean {
+    this.live();
+    if (![k.sessionKey, k.sessionId, k.lifecycleRevision, k.idem].every(isId)) return false;
+    return this.data.rows.some((row) => sameIncarnation(row, k) && row.idem === k.idem && heardOf(row));
   }
 
   /** Rows of exactly this incarnation (narrowed by any other key fields given). Copies: callers cannot edit them. */

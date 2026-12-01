@@ -146,8 +146,11 @@ export function emptyCounts(): ContinuingCounts {
   };
 }
 
-/** The ledger's refusal token in an error from it, if any. */
-export function ledgerReason(e: unknown): "ledger_not_durable" | "claim_not_acknowledged" | "claim_closed" | null {
-  const m = /\b(ledger_not_durable|claim_not_acknowledged|claim_closed)\b/.exec(e instanceof Error ? e.message : "");
-  return m === null ? null : (m[1] as "ledger_not_durable" | "claim_not_acknowledged" | "claim_closed");
+export type LedgerReason =
+  "ledger_not_durable" | "claim_not_acknowledged" | "claim_closed" | "claim_not_released" | "ack_unmatched" | "not_seen";
+
+/** The ledger's refusal token in an error from it, if any. The last three come only from echoTarget()/echo() (S3). */
+export function ledgerReason(e: unknown): LedgerReason | null {
+  const m = /\b(ledger_not_durable|claim_not_acknowledged|claim_closed|claim_not_released|ack_unmatched|not_seen)\b/.exec(e instanceof Error ? e.message : "");
+  return m === null ? null : (m[1] as LedgerReason);
 }
