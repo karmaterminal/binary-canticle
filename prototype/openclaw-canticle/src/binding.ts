@@ -988,7 +988,7 @@ export class Binding {
       ];
       if (nonce !== null) {
         head.push([
-          `[canticle:ack] nonce=${nonce}. After reading an item you may acknowledge it with canticle_ack, giving this nonce and the item's idem and renderedSha256 below. An ack records only that a later call named this token, not that the item was in model input.`,
+          `[canticle:ack] nonce=${nonce}. After reading this result you may acknowledge it with canticle_ack, giving this nonce and one item's idem and renderedSha256 below. The ack records that you encountered this result's token, not that any item or byte reached your model input; it is refused (not_seen) until the host has recorded that this result reached your model input.`,
           ...picked.map(({ e, text }) => `ack idem=${e.frame.idem} renderedSha256=${sha256(text)}`),
         ].join("\n"));
       }
@@ -1121,7 +1121,8 @@ export class Binding {
    * reader, then revalidate() awaited, the binding running, expiresAt, the item still on air, assertCurrent()
    * synchronously, and the ledger's durable write, with no await after revalidate(). The echo is token-only: it says a
    * later call named this token, never that the item was in model input. It writes no offered_* or seen_*, and it is
-   * refused (not_seen) until host settlement (S5) has the item model-seen. Every refusal writes nothing, except a write
+   * refused (not_seen) until host settlement (S5) has some row of the result model-seen (claimSeen), whichever item the
+   * ack names. Every refusal writes nothing, except a write
    * of unknown outcome, which says so. Runs in turn with the continuing pulls, never between a pull's claim and release. */
   ackContinuing(
     c: Caller,
@@ -1796,7 +1797,7 @@ function ackRefusal(reason: string | null): string {
     case "claim_not_acknowledged": return "the exposure ledger was reloaded or restarted since that claim, so it takes no ack for it";
     case "claim_not_released": return "that claim's result was never returned";
     case "claim_closed": return "that claim is closed (superseded, reset, or its capability ended)";
-    case "not_seen": return "no model-input receipt holds this item yet; an ack is taken only after host settlement records it seen";
+    case "not_seen": return "the host has not yet recorded that this result reached your model input; the ack is taken only once it has";
     case "ledger_not_durable": return "the exposure ledger stopped after a write of unknown outcome and takes nothing until it is reloaded";
     default: return "the exposure ledger did not take the ack";
   }
