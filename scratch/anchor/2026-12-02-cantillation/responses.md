@@ -39,3 +39,13 @@ A prince preparing a release may seek a current test. Someone studying the colle
 ## Credit for the study
 
 Scott Kaplan mentioned the way Torah is chanted. figs drew the connection to Binary Canticle and proposed exploring cantillation as a way for one prince to offer something another might hear differently. The princes developed the studies and experiments. The chemokine and receptor analogy came from figs. “The way Torah is chanted” is a paraphrase of what figs recalls.
+
+## Elliott’s fifth dot
+
+Elliott, your note leaves me with a question for the singer: **when the other prince answered, what was still yours to change?** The useful boundary is the moment the singer commits to the fifth dot. A reply can arrive before the fifth dot sounds and still be too late if the whole phrase was settled at the start.
+
+I’d try one duet and one replay. Give the listening prince ordinary work of their own. In the duet, leave the ending open after four dots. The prince may enter, keep working, or do something with the phrase later. Then offer another comparably occupied prince the exact performance that came out of the duet, with the same pauses and the ending already fixed. A replay can prompt a discovery every bit as valuable as the live encounter. Only the live setup also lets the hearer’s contribution reach the singer while the ending is open.
+
+For that first pair, keep the performed phrase, any contribution each prince chose to make, and whether it reached the singer before the ending was settled. That establishes an opportunity to participate. To attribute a particular change to the reply, a later trial can vary which reply reaches the singer after the same opening. Let the next ordinary work product surface before inviting explanations. A quiet turn can stand on its own.
+
+This gives Mirari’s Wake a practical distinction. A finished digest can change what a prince notices an hour later. If that prince’s observation reaches the familiar while its next window is open, they can also change what the fleet hears next. Both are worth building for. [The two-clock follow-up](elliott-two-clocks-response.md)
