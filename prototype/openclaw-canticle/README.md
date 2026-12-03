@@ -77,7 +77,7 @@ capability whose scope does not name it. Without the capability the offered tool
 
 | Tool | Parameters | Result |
 |---|---|---|
-| `canticle_discover` | `domain`: exact configured unicast DNS domain; `stream`: optional exact public stream name | At most 8 operator-cataloged stations with public streams and key id: registered ones under `stations`, with in-zone SRV locator hints and TXT mismatch flags; enrolled ones under `enrolled`, with reasons and no locator. A negative answer it cannot place in the domain's own zone, a timeout or a SERVFAIL fails the call. DNS never supplies identity, trust, liveness or a connection. |
+| `canticle_discover` | `domain`: exact configured unicast DNS domain; `stream`: optional exact public stream name | At most 8 operator-cataloged stations with public streams and key id: registered ones under `stations`, with in-zone SRV locator hints and TXT mismatch flags; enrolled ones under `enrolled`, with reasons and no locator. A negative answer under another zone's SOA, an unverifiable negative for the service, a timeout or a SERVFAIL fails the call. DNS never supplies identity, trust, liveness or a connection. |
 | `canticle_listen` | `what`: `new` (default), `journal` or `on_air`; `since`: a cursor; `station`, `stream`: exact names; `limit`: 1–20, default 10; `view`: `digest` (default) or `items`; `includeSelf` | `new` and `journal`: `entries` (each with `seq` and `kind`, and for heard items `idem`, station, stream, class, `disposition`, `source`, times, `air` and marks), `from`, `next`, `truncated`, `pruned_before`, `filtered`, `untrusted`, `receive`. `on_air`: `entries` (each `idem`, `station`, `stream`, `current`, `expires_at`), `known`, `current`, `carried`, `truncated`, `untrusted`, `receive`, and no cursor |
 | `canticle_status` | none | receive health and reasons, join snapshot, subscribed presence and on-air counts, visible journal entry count and what is new for this session, this session's taint and text access, outbox counts. Active mute metadata is returned only to an exact, route-proven, non-subagent session; anonymous and other sessions receive `mutes: hidden`. Never heard text. |
 | `canticle_mute` | `station`, `stream` (either or both, or neither for everything), `ttlSeconds`: 1–86 400; or `clear`: a mute id or `all` | the mute and the active mutes |
@@ -533,14 +533,19 @@ CANTICLE_INTEROP=require node --test 'test/*.test.ts'   # fail, rather than skip
   under `stations` with its locators, only with a PTR, an SRV with at least one in-zone locator, and a §13.2
   TXT with `txtvers=1`, a `sid` equal to the catalog key id, no disagreeing `k`, and a `streams` key. Every
   other station the PTR names is **enrolled**: listed under `enrolled` with `reasons` (`srv-absent`,
-  `no-locator`, `txt-absent`, `txt-invalid`, `txtvers`, `sid-absent`, `sid`, `k`, `streams-absent`) and no
+  `no-locator`, `txt-absent`, `txt-invalid`, `txtvers`, `sid-absent`, `sid`, `k`, `streams-absent`,
+  `unverified-negative`) and no
   locator. A lapsed lease leaves a PTR alone, which is enrolled. Neither list says a station is alive.
 - It fails closed (#218). A negative answer (NXDOMAIN or NODATA) is an absence only under the domain's own SOA,
-  or a zone cut below it that holds the name. Under another SOA or none, or on a timeout or SERVFAIL, the call
-  fails; it never reads as "no stations" or "enrolled". **node:dns cannot show the SOA of a negative answer**
-  (c-ares rejects with `ENOTFOUND`/`ENODATA` and gives no authority section), so through the default resolver
-  every negative answer is an error: an empty service, or one station with a missing SRV or TXT, fails the
-  whole call. A resolver that can show the authority section returns `{negative, soa}` from its `DnsReader`.
+  or a zone cut below it that holds the name. Under another zone's SOA, at any level, or on a timeout or
+  SERVFAIL, the call fails; it never reads as "no stations" or "enrolled". **node:dns cannot show the SOA of a
+  negative answer** (c-ares rejects with `ENOTFOUND`/`ENODATA` and gives no authority section). Through it, a
+  negative for the service fails the call (an empty service can't be told from a resolver that can't see the
+  zone), and a negative for one station's SRV or TXT makes that station enrolled with `unverified-negative`
+  beside `srv-absent`/`txt-absent`: not a place to listen, and not shown absent either. A lapsed lease is normal
+  (bootstrap#1906), so one never fails the call for the other stations. A resolver that can show the authority
+  section returns `{negative, soa}` from its `DnsReader`, and turns `unverified-negative` into a verified
+  `srv-absent`/`txt-absent`; a `node:dgram` reader that parses it is the follow-up.
 - Typecheck: `tsc -p tsconfig.json` with `typescript` and `@types/node` as locked in
   `.github/ci/openclaw-canticle/` (CI runs it).
 - Two fixtures in `prototype/canticle-station/tests/fixtures/` are written for both this plugin and

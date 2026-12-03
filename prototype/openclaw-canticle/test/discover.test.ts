@@ -301,13 +301,13 @@ test("a negative under a zone cut below the domain that holds the name is still 
   assert.deepEqual(result.enrolled[0]?.reasons, ["srv-absent", "txt-absent"]);
 });
 
+const noSoa: [string, DnsAnswer][] = [["no SOA", { negative: "NODATA", soa: null }], ["an empty answer with no SOA", []]];
 for (const at of ["PTR", "SRV", "TXT"] as const) {
   for (const [label, answer] of [
     ["a foreign (root) SOA", { negative: "NXDOMAIN", soa: { owner: ".", ttl: 86400, minimum: 86400 } }],
     ["a parent-zone SOA", { negative: "NXDOMAIN", soa: { owner: "org.", ttl: 900, minimum: 900 } }],
     ["a sibling-zone SOA", { negative: "NODATA", soa: { owner: "example.net.", ttl: 30, minimum: 30 } }],
-    ["no SOA", { negative: "NODATA", soa: null }],
-    ["an empty answer with no SOA", []],
+    ...(at === "PTR" ? noSoa : []),
   ] as [string, DnsAnswer][]) {
     test(`a negative ${at} under ${label} is an error, never no stations or enrolled`, async () => {
       const rows = { srv: SRV, txt: txtRecord(), [at.toLowerCase()]: answer };
@@ -339,7 +339,7 @@ test("an error is not cached: the next browse asks again", async () => {
   const inner = zone({ srv: SRV, txt: txtRecord() });
   const d = new Discoverer(config(), async (name, kind) => {
     calls++;
-    if (kind === "SRV" && fail) return { negative: "NODATA", soa: null };
+    if (kind === "SRV" && fail) return { negative: "NXDOMAIN", soa: { owner: "." } };
     return inner(name, kind);
   });
   await assert.rejects(d.browse(domain), /negative answer/);
@@ -348,7 +348,7 @@ test("an error is not cached: the next browse asks again", async () => {
   assert.ok(calls >= 4);
 });
 
-test("node:dns cannot show a negative answer's SOA, so its NXDOMAIN and NODATA are errors", async () => {
+test("node:dns cannot show a negative answer's SOA, so its NXDOMAIN and NODATA on the service are errors", async () => {
   for (const code of ["ENOTFOUND", "ENODATA"]) {
     const dns = createSystemDns(() => ({
       resolvePtr: async () => { throw Object.assign(new Error(`queryPtr ${code}`), { code }); },
@@ -395,4 +395,59 @@ test("canticle_discover hands the caller both lists, and a fail-closed error as 
   assert.equal(foreign.details.ok, false);
   assert.equal(foreign.details.error, "browse_failed");
   assert.match(foreign.content[0]!.text, /^\[canticle:refused\] canticle_discover: browse_failed: DNS SRV .*negative answer under the SOA of \./);
+});
+
+// A lapsed lease is normal (bootstrap#1906: partition lapse is not station down). A station-level negative with no
+// SOA visible, as node:dns gives, makes that one station enrolled with `unverified-negative`: neither reachable nor
+// shown absent. The service level, a verified foreign SOA, a timeout and a SERVFAIL still fail the call.
+
+for (const at of ["SRV", "TXT"] as const) {
+  for (const [label, answer] of noSoa) {
+    test(`a station's ${at} under ${label} enrolls that station as unverified-negative`, async () => {
+      const rows = { srv: SRV, txt: txtRecord(), [at.toLowerCase()]: answer };
+      const result = await browse(zone(rows));
+      assert.deepEqual(result.stations, []);
+      assert.deepEqual(result.enrolled[0]?.reasons, [at === "SRV" ? "srv-absent" : "txt-absent", "unverified-negative"].sort());
+      assert.equal("locators" in (result.enrolled[0] ?? {}), false);
+    });
+  }
+}
+
+// node:dns over three stations: rune's lease lapsed, so its SRV and TXT are ENOTFOUND (no SOA visible).
+function nodeDns(failService?: string) {
+  const at = (name: string) => `${name}.${service}`;
+  const nx = (q: string) => { throw Object.assign(new Error(`${q} ENOTFOUND`), { code: "ENOTFOUND" }); };
+  return createSystemDns(() => ({
+    resolvePtr: async (name: string) => failService ? nx("queryPtr") : name === service ? ["cael", "rune", "elliott"].map(at) : nx("queryPtr"),
+    resolveSrv: async (name: string) => name === at("rune") ? nx("querySrv") : [{ name: "relay.example.org", port: 47113, priority: 0, weight: 0 }],
+    resolveTxt: async (name: string) => name === at("rune") ? nx("queryTxt") : [(txtRecord()[0]?.entries ?? [])],
+    cancel: () => {},
+  }));
+}
+const threeCatalog = ["cael", "rune", "elliott"].map((name) => ({ name, publicKey: key, publicStreams: ["hymn"] }));
+const discoverTool = (dns: ReturnType<typeof createSystemDns>) => createTool("canticle_discover", { sessionKey: "agent:main:main" },
+  () => ({ binding: null, failure: null, publish: false, discovery: new Discoverer({ domains: [domain], catalog: threeCatalog }, dns) }))!;
+
+test("one station lapsed via node:dns ENOTFOUND: the call succeeds, it is enrolled, the others are stations", async () => {
+  const r = await discoverTool(nodeDns()).execute("t1", { domain });
+  assert.equal(r.details.ok, true, r.content[0]?.text);
+  const shown = JSON.parse(r.content[0]!.text) as BrowseResult;
+  assert.deepEqual(shown.stations.map((s) => s.station), ["cael", "elliott"]);
+  assert.deepEqual(shown.enrolled.map((s) => [s.station, s.reasons]), [["rune", ["srv-absent", "txt-absent", "unverified-negative"]]]);
+  assert.equal(JSON.stringify(shown.enrolled).includes("relay"), false, "no locator for the lapsed station");
+});
+
+test("the service PTR negative via node:dns is still browse_failed", async () => {
+  const r = await discoverTool(nodeDns("all")).execute("t2", { domain });
+  assert.equal(r.details.ok, false);
+  assert.equal(r.details.error, "browse_failed");
+  assert.match(r.content[0]!.text, /browse_failed: DNS PTR _canticle\._udp\.example\.org\.: negative answer with no SOA seen/);
+});
+
+test("a station-level negative under a verified foreign SOA still fails the call", async () => {
+  const dns = zone({ srv: SRV, txt: { negative: "NXDOMAIN", soa: { owner: ".", ttl: 86400, minimum: 86400 } } });
+  const r = await createTool("canticle_discover", { sessionKey: "agent:main:main" },
+    () => ({ binding: null, failure: null, publish: false, discovery: new Discoverer(config(), dns) }))!.execute("t3", { domain });
+  assert.equal(r.details.ok, false);
+  assert.match(r.content[0]!.text, /browse_failed: DNS TXT cael\._canticle\._udp\.example\.org\.: negative answer under the SOA of \./);
 });

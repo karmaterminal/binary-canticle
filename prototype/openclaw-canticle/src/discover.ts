@@ -6,8 +6,10 @@
 // leaves the PTR in place (#217). The same contract as the station's dns_browse.py (#223).
 //
 // A negative answer (NXDOMAIN or NODATA) means "nothing there" only when it comes under the browsed zone's own
-// SOA. Under any other SOA, or none, it is an error (ForeignNegativeAnswer), as a timeout or SERVFAIL is: never
-// "no stations" and never "enrolled" (#218).
+// SOA. Under any other SOA it is an error (ForeignNegativeAnswer), as a timeout or SERVFAIL is: never "no
+// stations" and never "enrolled" (#218). With no SOA seen (node:dns never shows one), it is an error for the
+// service, but for one station's SRV or TXT it makes that station enrolled with `unverified-negative`: a lapsed
+// lease is normal (bootstrap#1906), and one must not fail the browse for every other station.
 import { createHash } from "node:crypto";
 import { Resolver } from "node:dns/promises";
 import type { BindingConfig } from "./config.ts";
@@ -24,7 +26,8 @@ export type DnsReader = (name: string, kind: RecordKind) => Promise<DnsAnswer>;
 type TypedResolver = Pick<Resolver, "resolvePtr" | "resolveSrv" | "resolveTxt" | "cancel">;
 
 export type Locator = { target: string; port: number; priority: number; weight: number };
-export type EnrolledReason = "srv-absent" | "no-locator" | "txt-absent" | "txt-invalid" | "txtvers" | "sid-absent" | "sid" | "k" | "streams-absent";
+export type EnrolledReason = "srv-absent" | "no-locator" | "txt-absent" | "txt-invalid" | "txtvers" | "sid-absent" | "sid" | "k" |
+  "streams-absent" | "unverified-negative";
 type Entry = { station: string; key_id: string; public_streams: string[]; mismatches: string[]; ttl: number };
 /** PTR + an in-zone SRV locator + a valid §13.2 TXT for the catalog key: a place to listen. */
 export type RegisteredStation = Entry & { locators: Locator[] };
@@ -66,9 +69,9 @@ const within = (name: string, zone: string) => name === zone || name.endsWith(`.
 
 /**
  * The node:dns backend. node:dns (c-ares) rejects a negative answer with ENOTFOUND or ENODATA and never shows
- * its authority section, so it cannot say which zone's SOA the answer came under. It reports `soa: null`, and
- * every negative answer through it is therefore an error: an absence it cannot verify is not an absence. A
- * timeout, SERVFAIL or any other failure is thrown as it comes.
+ * its authority section, so it cannot say which zone's SOA the answer came under. It reports `soa: null`. An
+ * absence it cannot verify is not an absence: on the service it is an error, and on a station's SRV or TXT it
+ * is `unverified-negative`, never a locator. A timeout, SERVFAIL or any other failure is thrown as it comes.
  */
 export function createSystemDns(makeResolver: () => TypedResolver = () => new Resolver()): DnsReader {
   return async (name, kind) => {
@@ -97,7 +100,8 @@ export function createSystemDns(makeResolver: () => TypedResolver = () => new Re
 
 export const systemDns: DnsReader = createSystemDns();
 
-type Answer = { records: RecordHint[]; ttl: number };
+/** `unverified`: a negative answer with no SOA seen, so neither a record nor a shown absence. */
+type Answer = { records: RecordHint[]; ttl: number; unverified?: true };
 const ttlOf = (v: unknown) => Number.isSafeInteger(v) && (v as number) > 0 ? v as number : NEGATIVE_TTL;
 
 export class Discoverer {
@@ -109,8 +113,11 @@ export class Discoverer {
     this.cfg = cfg; this.dns = dns; this.now = now;
   }
 
-  /** One answer, cached for its TTL; a negative answer from outside `zone` throws and is never cached. */
-  private async query(name: string, kind: RecordKind, zone: string): Promise<Answer> {
+  /**
+   * One answer, cached for its TTL. A negative answer under another zone's SOA throws and is never cached. One
+   * with no SOA seen throws for the service; for a station (`station`), it is an unverified empty answer.
+   */
+  private async query(name: string, kind: RecordKind, zone: string, station = false): Promise<Answer> {
     const key = `${kind}:${name}`;
     const cached = this.cache.get(key);
     if (cached && cached.until > this.now()) return cached.answer;
@@ -119,16 +126,22 @@ export class Discoverer {
     if (Array.isArray(response)) {
       const records = response.filter((r) => r?.type === kind).slice(0, kind === "PTR" ? MAX_INSTANCES + 1 : MAX_RECORDS);
       // No record of the kind asked for, and no SOA to say whose absence it is.
-      if (!records.length) throw new ForeignNegativeAnswer(name, kind, null, zone);
-      answer = { records, ttl: Math.max(1, Math.min(MAX_TTL, ...records.map((r) => ttlOf(r.ttl)))) };
+      if (!records.length && !station) throw new ForeignNegativeAnswer(name, kind, null, zone);
+      answer = records.length
+        ? { records, ttl: Math.max(1, Math.min(MAX_TTL, ...records.map((r) => ttlOf(r.ttl)))) }
+        : { records, ttl: NEGATIVE_TTL, unverified: true };
     } else {
       const soa = response?.soa;
       const owner = soa && typeof soa.owner === "string" ? absolute(soa.owner) : null;
-      // The zone itself, or a zone cut below it that holds the queried name.
-      if (owner === null || !(within(owner, zone) && within(absolute(name), owner))) {
+      if (owner === null) {
+        if (!station) throw new ForeignNegativeAnswer(name, kind, null, zone);
+        answer = { records: [], ttl: NEGATIVE_TTL, unverified: true };
+      } else if (within(owner, zone) && within(absolute(name), owner)) {
+        // The zone itself, or a zone cut below it that holds the queried name.
+        answer = { records: [], ttl: Math.max(1, Math.min(NEGATIVE_TTL, ttlOf(soa!.ttl), ttlOf(soa!.minimum))) };
+      } else {
         throw new ForeignNegativeAnswer(name, kind, owner, zone);
       }
-      answer = { records: [], ttl: Math.max(1, Math.min(NEGATIVE_TTL, ttlOf(soa!.ttl), ttlOf(soa!.minimum))) };
     }
     if (this.cache.size >= MAX_CACHE) this.cache.delete(this.cache.keys().next().value!);
     this.cache.set(key, { until: this.now() + answer.ttl * 1000, answer });
@@ -159,7 +172,7 @@ export class Discoverer {
       if (!grant || !grant.publicStreams.length || (stream && !grant.publicStreams.includes(stream))) continue;
       // The cap counts both lists, so it still bounds the SRV and TXT queries at 2 × MAX_RESULTS.
       if (stations.length + enrolled.length >= MAX_RESULTS) { outputTruncated = true; break; }
-      const [srv, txt] = await Promise.all([this.query(instance, "SRV", zone), this.query(instance, "TXT", zone)]);
+      const [srv, txt] = await Promise.all([this.query(instance, "SRV", zone, true), this.query(instance, "TXT", zone, true)]);
       const hints = new Map<string, string>();
       const seenKeys = new Set<string>();
       let invalid = false;
@@ -201,6 +214,8 @@ export class Discoverer {
       const reasons: EnrolledReason[] = [];
       if (!srv.records.length) reasons.push("srv-absent");
       else if (!locators.length) reasons.push("no-locator");
+      // An absence no SOA vouches for: not a locator, and not shown absent either.
+      if (srv.unverified || txt.unverified) reasons.push("unverified-negative");
       if (!txt.records.length) reasons.push("txt-absent");
       else if (invalid) reasons.push("txt-invalid"); // The other keys of an invalid TXT are not judged.
       else {
