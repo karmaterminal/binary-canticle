@@ -56,7 +56,7 @@ class BrowseTests(unittest.TestCase):
         self.answers = {
             (SERVICE, 'PTR'): Answer((INSTANCE, 'stranger.' + SERVICE, 'out._canticle._udp.other.org.'), 300),
             (INSTANCE, 'SRV'): Answer(((0, 0, 47113, 'relay.example.org.'),), 120),
-            (INSTANCE, 'TXT'): Answer(((f'sid={self.grant.key_id.hex()}',
+            (INSTANCE, 'TXT'): Answer((('txtvers=1', f'sid={self.grant.key_id.hex()}',
                                        'k=ed25519:' + base64.b64encode(PUB).decode(),
                                        'streams=hymn,private'),), 120),
         }
@@ -65,9 +65,10 @@ class BrowseTests(unittest.TestCase):
         resolver = FakeResolver(self.answers)
         result = Browser(resolver, self.manifest, 'example.org', lambda: self.now).browse()
         self.assertEqual(result['stations'][0]['public_streams'], ['hymn'])
+        # A `streams` disagreement is an alert on a registered station: the manifest names the catalog.
         self.assertEqual(result['stations'][0]['mismatches'], ['streams'])
         self.assertEqual(result['stations'][0]['locators'][0]['port'], 47113)
-        self.assertEqual(len(result['stations']), 1)
+        self.assertEqual((len(result['stations']), result['enrolled']), (1, []))
         self.assertEqual(len(resolver.calls), 3)
         self.assertNotIn('private', str(result))
 
@@ -79,33 +80,45 @@ class BrowseTests(unittest.TestCase):
 
     def test_key_mismatch_alert_does_not_change_grant(self):
         self.answers[(INSTANCE, 'TXT')] = Answer((('sid=0000000000000000', 'k=ed25519:bogus', 'streams=private'),), 120)
-        row = Browser(FakeResolver(self.answers), self.manifest, 'example.org').browse()['stations'][0]
+        result = Browser(FakeResolver(self.answers), self.manifest, 'example.org').browse()
+        # The alert is still raised; a TXT naming another key is not this station's registration (#217).
+        self.assertEqual(result['stations'], [])
+        row = result['enrolled'][0]
         self.assertEqual(row['mismatches'], ['k', 'sid', 'streams'])
+        self.assertEqual(row['reasons'], ['k', 'sid', 'txtvers'])
         self.assertEqual(row['public_streams'], ['hymn'])
+        self.assertNotIn('locators', row)
 
     def test_duplicate_txt_keys_are_invalid_and_have_no_value(self):
         expected_sid = self.grant.key_id.hex()
         expected_key = 'ed25519:' + base64.b64encode(PUB).decode()
-        self.answers[(INSTANCE, 'TXT')] = Answer((('sid=0000000000000000', 'k=ed25519:bogus',
-                                                   'streams=hymn', f'SiD={expected_sid}'),
-                                                  (f'K={expected_key}', 'SID=ffffffffffffffff')),
+        # Within one TXT RR, a repeated key has no usable value, even if it appears again later.
+        self.answers[(INSTANCE, 'TXT')] = Answer((('txtvers=1', 'sid=0000000000000000', 'k=ed25519:bogus',
+                                                   'streams=hymn', f'SiD={expected_sid}', f'K={expected_key}'),),
                                                  120)
-        row = Browser(FakeResolver(self.answers), self.manifest, 'example.org').browse()['stations'][0]
-        self.assertEqual(row['mismatches'], ['txt-invalid'])
+        row = Browser(FakeResolver(self.answers), self.manifest, 'example.org').browse()['enrolled'][0]
+        self.assertEqual((row['mismatches'], row['reasons']), (['txt-invalid'], ['txt-invalid']))
         self.assertEqual(row['key_id'], expected_sid)
         self.assertEqual(row['public_streams'], ['hymn'])
+        # Across RRs keys are never merged (#217): each RR is its own record, judged alone, so the second
+        # RR's SID repeats nothing. Two RRs are ambiguous; each RR's disagreements are still reported.
+        self.answers[(INSTANCE, 'TXT')] = Answer((('sid=0000000000000000', 'k=ed25519:bogus', 'streams=hymn'),
+                                                  (f'K={expected_key}', f'SID={expected_sid}')), 120)
+        row = Browser(FakeResolver(self.answers), self.manifest, 'example.org').browse()['enrolled'][0]
+        self.assertEqual((row['mismatches'], row['reasons']), (['k', 'sid'], ['txt-ambiguous']))
 
     def test_lone_mixed_case_txt_keys_are_checked_for_mismatch(self):
         self.answers[(INSTANCE, 'TXT')] = Answer((('SiD=0000000000000000',
                                                    'K=ed25519:bogus', 'StReAmS=private'),), 120)
-        row = Browser(FakeResolver(self.answers), self.manifest, 'example.org').browse()['stations'][0]
+        row = Browser(FakeResolver(self.answers), self.manifest, 'example.org').browse()['enrolled'][0]
         self.assertEqual(row['mismatches'], ['k', 'sid', 'streams'])
+        self.assertEqual(row['reasons'], ['k', 'sid', 'txtvers'])
 
     def test_oversized_txt_is_ignored_and_reported(self):
         self.answers[(INSTANCE, 'TXT')] = Answer(((('streams=' + 'x' * 5000),),), 120)
-        row = Browser(FakeResolver(self.answers), self.manifest, 'example.org').browse()['stations'][0]
+        row = Browser(FakeResolver(self.answers), self.manifest, 'example.org').browse()['enrolled'][0]
         self.assertEqual(row['public_streams'], ['hymn'])
-        self.assertEqual(row['mismatches'], ['txt-invalid'])
+        self.assertEqual((row['mismatches'], row['reasons']), (['txt-invalid'], ['txt-invalid']))
 
     def test_ttl_and_negative_cache(self):
         resolver = FakeResolver(self.answers)
@@ -130,8 +143,11 @@ class BrowseTests(unittest.TestCase):
         self.assertEqual(result['stations'], [])
         self.answers[(SERVICE, 'PTR')] = Answer((INSTANCE,), 300)
         self.answers[(INSTANCE, 'SRV')] = Answer(((0, 0, 1, 'evil.other.org.'),), 120)
-        row = Browser(FakeResolver(self.answers), self.manifest, 'example.org').browse()['stations'][0]
-        self.assertEqual(row['locators'], [])
+        result = Browser(FakeResolver(self.answers), self.manifest, 'example.org').browse()
+        self.assertEqual(result['stations'], [])
+        row = result['enrolled'][0]
+        self.assertNotIn('locators', row)
+        self.assertEqual(row['reasons'], ['no-locator'])
         self.assertIn('srv-target', row['mismatches'])
 
     def test_invalid_domain(self):
@@ -174,7 +190,7 @@ class FindTests(unittest.TestCase):
                          [{'key': 'streams', 'pattern': 'ops.*', 'values': ['ops.alarm', 'ops.night.watch'],
                            'values_truncated': False}])
         self.assertEqual(result['where'], [{'key': 'streams', 'pattern': 'ops.*'}])
-        self.assertEqual((result['refused'], result['truncated']), ([], False))
+        self.assertEqual((result['enrolled'], result['truncated']), ([], False))
         self.assertNotIn('ops.private', json.dumps(result))
 
     def test_glob_wildcards(self):
@@ -219,10 +235,11 @@ class FindTests(unittest.TestCase):
         hit.pop('matched_on')
         self.assertEqual(hit, rows[0])
 
-    def test_find_output_is_the_browse_output_plus_where_and_refused(self):
+    def test_find_output_is_the_browse_output_plus_where(self):
         browse = Browser(FakeResolver(self.answers), self.manifest, 'example.org').browse()
         found = self.find('streams=ops.*')
-        self.assertEqual(set(found) - set(browse), {'where', 'refused'})
+        self.assertEqual(set(found) - set(browse), {'where'})
+        self.assertEqual(set(browse), {'domain', 'stations', 'enrolled', 'truncated', 'authority'})
         self.assertEqual([found[k] for k in ('domain', 'truncated', 'authority')],
                          ['example.org.', False, 'local unsigned spike manifest; DNS is locator only'])
         self.assertEqual([browse[k] for k in ('domain', 'truncated', 'authority')],
@@ -253,7 +270,7 @@ class FindTests(unittest.TestCase):
 
     def test_no_match_is_an_empty_list_not_an_error(self):
         result = self.find('streams=nobody.*')
-        self.assertEqual((result['stations'], result['refused'], result['truncated']), ([], [], False))
+        self.assertEqual((result['stations'], result['enrolled'], result['truncated']), ([], [], False))
 
     def test_txt_never_adds_a_stream_or_a_key(self):
         bogus = '0000000000000000'
@@ -261,11 +278,14 @@ class FindTests(unittest.TestCase):
                                                'streams=hymn,opsx.y,ops.secret'),), 120)
         self.assertEqual(self.names(self.find('streams=ops.*')), ['cael'])
         self.assertEqual(self.find(f'sid={bogus}')['stations'], [])
-        # The grant's own key id still finds it; the disagreement is reported, as browse reports it.
-        row = self.find(f'sid={self.rune.key_id.hex()}')['stations'][0]
-        self.assertEqual(row['mismatches'], ['sid', 'streams'])
+        # The grant's own key id still finds it; the disagreement is reported, as browse reports it, and a
+        # TXT naming another key id is not this station's registration, so it is enrolled, not a place to listen.
+        result = self.find(f'sid={self.rune.key_id.hex()}')
+        self.assertEqual(result['stations'], [])
+        row = result['enrolled'][0]
+        self.assertEqual((row['station'], row['mismatches'], row['reasons']), ('rune', ['sid', 'streams'], ['sid']))
 
-    def test_malformed_txt_is_refused(self):
+    def test_malformed_txt_is_enrolled_not_registered(self):
         sid = self.cael.key_id.hex()
         for txt in ((('streams=ops.alarm', f'sid={sid}', f'SID={sid}'),),   # a repeated key
                     ((('streams=' + 'x' * 5000),),),                         # oversized
@@ -273,14 +293,15 @@ class FindTests(unittest.TestCase):
             self.answers[(INSTANCE, 'TXT')] = Answer(txt, 120)
             result = self.find('streams=ops.*')
             self.assertEqual(result['stations'], [])
-            self.assertEqual(result['refused'], [{'station': 'cael', 'key_id': sid, 'reason': 'txt-invalid'}])
-            self.assertNotIn('47113', json.dumps(result))  # no locator from a refused record
+            self.assertEqual([(e['station'], e['key_id'], e['reasons']) for e in result['enrolled']],
+                             [('cael', sid, ['txt-invalid'])])
+            self.assertNotIn('47113', json.dumps(result))  # no locator from a record that is not registered
 
     def test_only_matching_candidates_are_queried(self):
         self.answers[(RUNE, 'TXT')] = Answer(((('streams=' + 'x' * 5000),),), 120)
         resolver = FakeResolver(self.answers)
         result = self.find('streams=ops.*', resolver=resolver)
-        self.assertEqual((self.names(result), result['refused']), (['cael'], []))
+        self.assertEqual((self.names(result), result['enrolled']), (['cael'], []))
         self.assertEqual(resolver.calls, [(SERVICE, 'PTR'), (INSTANCE, 'SRV'), (INSTANCE, 'TXT')])
 
     def test_out_of_zone_instance_is_ignored_even_if_it_matches(self):
@@ -289,7 +310,7 @@ class FindTests(unittest.TestCase):
         self.answers[(ELSEWHERE, 'TXT')] = self.answers[(INSTANCE, 'TXT')]
         resolver = FakeResolver(self.answers)
         result = self.find('streams=ops.*', resolver=resolver)
-        self.assertEqual((result['stations'], result['refused']), ([], []))
+        self.assertEqual((result['stations'], result['enrolled']), ([], []))
         self.assertEqual(resolver.calls, [(SERVICE, 'PTR')])
 
     def test_out_of_zone_srv_target_is_dropped(self):
@@ -403,6 +424,154 @@ class FindCliTests(unittest.TestCase):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(err):
             main(['dns-find', '--domain', 'example.org', '--manifest', str(self.fleet)])
         self.assertIn('required: --where', err.getvalue())
+
+
+class RegistrationContractTests(unittest.TestCase):
+    """#217: enrolled is not registered.
+
+    A PTR says the zone enrolled a station. Its SRV and a valid §13.2 TXT together say it is registered:
+    a place to listen. A lapsed lease leaves the PTR alone (the planned sweeper removes SRV and TXT and
+    keeps the PTR, bootstrap#1906), so `stations` lists registered stations only, and every other enrolled
+    candidate goes in `enrolled`, with the reasons it is not registered and no locator.
+    """
+
+    def setUp(self):
+        self.cael = StationEntry('cael', PUB, frozenset(), streams=('ops.alarm', 'hymn', 'ops.private'),
+                                 public_streams=('ops.alarm', 'hymn'))
+        self.rune = StationEntry('rune', PUB2, frozenset(), streams=('hymn',), public_streams=('hymn',))
+        self.manifest = Manifest([self.cael, self.rune])
+        self.sid = self.cael.key_id.hex()
+        self.srv = Answer(((0, 0, 47113, 'cael.example.org.'),), 120)
+        self.answers = {
+            (SERVICE, 'PTR'): Answer((INSTANCE,), 300),
+            (INSTANCE, 'SRV'): self.srv,
+            (INSTANCE, 'TXT'): self.txt('txtvers=1', f'sid={self.sid}', 'k=' + k_hint(PUB), 'streams=ops.alarm,hymn'),
+        }
+
+    @staticmethod
+    def txt(*strings):
+        return Answer((strings,), 120)
+
+    def outputs(self, where='streams=hymn'):
+        """The browse and the find over the same answers; FakeResolver answers an absent name as empty."""
+        browse = Browser(FakeResolver(self.answers), self.manifest, 'example.org').browse()
+        found = dns_browse.find('example.org', [where], manifest=self.manifest, query=FakeResolver(self.answers).resolve)
+        return {'dns-browse': browse, 'dns-find': found}
+
+    def assert_enrolled(self, reasons, mismatches=()):
+        for command, result in self.outputs().items():
+            with self.subTest(command=command):
+                self.assertEqual(result['stations'], [])
+                self.assertEqual([(e['station'], e['key_id'], e['reasons']) for e in result['enrolled']],
+                                 [('cael', self.sid, reasons)])
+                self.assertEqual(result['enrolled'][0]['mismatches'], list(mismatches))
+                self.assertEqual(result['enrolled'][0]['public_streams'], ['ops.alarm', 'hymn'])
+                self.assertNotIn('locators', result['enrolled'][0])
+                self.assertNotIn('47113', json.dumps(result))   # no locator from a record that is not registered
+                self.assertNotIn('ops.private', json.dumps(result))
+
+    def test_ptr_srv_and_valid_txt_is_registered(self):
+        for command, result in self.outputs().items():
+            with self.subTest(command=command):
+                self.assertEqual([r['station'] for r in result['stations']], ['cael'])
+                self.assertEqual(result['stations'][0]['locators'],
+                                 [{'target': 'cael.example.org.', 'port': 47113, 'priority': 0, 'weight': 0}])
+                self.assertEqual(result['stations'][0]['mismatches'], [])
+                self.assertNotIn('reasons', result['stations'][0])
+                self.assertEqual(result['enrolled'], [])
+
+    def test_ptr_only_is_enrolled_not_registered(self):
+        del self.answers[(INSTANCE, 'SRV')], self.answers[(INSTANCE, 'TXT')]
+        self.assert_enrolled(['srv-absent', 'txt-absent'])
+
+    def test_partial_or_invalid_records_are_enrolled_with_their_reasons(self):
+        sid, whole = self.sid, ('txtvers=1', f'sid={self.sid}', 'k=' + k_hint(PUB), 'streams=ops.alarm,hymn')
+        rows = [
+            # name, SRV (None: absent), TXT (None: absent), reasons, mismatches
+            ('srv only', self.srv, None, ['txt-absent'], []),
+            ('txt only', None, self.txt(*whole), ['srv-absent'], []),
+            ('sid of another key', self.srv, self.txt('txtvers=1', 'sid=0000000000000000', 'streams=ops.alarm,hymn'),
+             ['sid'], ['sid']),
+            ('sid not a key id', self.srv, self.txt('txtvers=1', 'sid=cael', 'streams=ops.alarm,hymn'), ['sid'], ['sid']),
+            ('sid absent', self.srv, self.txt('txtvers=1', 'streams=ops.alarm,hymn'), ['sid-absent'], []),
+            ('k of another key', self.srv, self.txt('txtvers=1', f'sid={sid}', 'k=' + k_hint(PUB2), 'streams=ops.alarm,hymn'),
+             ['k'], ['k']),
+            ('txtvers absent', self.srv, self.txt(f'sid={sid}', 'streams=ops.alarm,hymn'), ['txtvers'], []),
+            ('txtvers 2', self.srv, self.txt('txtvers=2', f'sid={sid}', 'streams=ops.alarm,hymn'), ['txtvers'], []),
+            ('streams absent', self.srv, self.txt('txtvers=1', f'sid={sid}'), ['streams-absent'], []),
+            ('repeated key', self.srv, self.txt('txtvers=1', f'sid={sid}', f'SID={sid}', 'streams=ops.alarm,hymn'),
+             ['txt-invalid'], ['txt-invalid']),
+            # The record shape from before §13.2: no txtvers, no sid, no streams.
+            ('pre-§13.2 record', self.srv, self.txt('station=cael', 'proto=udp'),
+             ['sid-absent', 'streams-absent', 'txtvers'], []),
+            ('srv target out of zone', Answer(((0, 0, 47113, 'relay.evilnet.org.'),), 120), self.txt(*whole),
+             ['no-locator'], ['srv-target']),
+            ('srv port 0', Answer(((0, 0, 0, 'cael.example.org.'),), 120), self.txt(*whole), ['no-locator'], ['srv-target']),
+            # Several TXT RRs: keys are never merged across RRs, and more than one RR is never registered.
+            # Two partial RRs that only together hold txtvers, sid and streams (review 6172164860):
+            ('split across two RRs', self.srv, Answer((('txtvers=1', f'sid={sid}'), ('streams=ops.alarm,hymn',)), 120),
+             ['txt-ambiguous'], []),
+            ('valid RR plus a junk RR', self.srv, Answer((whole, ('junk',)), 120), ['txt-ambiguous'], []),
+            ('two valid RRs that differ', self.srv, Answer((whole, whole + ('carrier=1000',)), 120), ['txt-ambiguous'], []),
+            ('valid RR plus an RR of another sid', self.srv,
+             Answer((whole, ('txtvers=1', 'sid=0000000000000000', 'streams=ops.alarm,hymn')), 120),
+             ['txt-ambiguous'], ['sid']),
+            ('valid RR plus a malformed RR', self.srv, Answer((whole, ('streams=' + 'x' * 5000,)), 120),
+             ['txt-ambiguous', 'txt-invalid'], ['txt-invalid']),
+        ]
+        for name, srv, txt, reasons, mismatches in rows:
+            with self.subTest(row=name):
+                for kind, answer in (('SRV', srv), ('TXT', txt)):
+                    if answer is None:
+                        self.answers.pop((INSTANCE, kind), None)
+                    else:
+                        self.answers[(INSTANCE, kind)] = answer
+                self.assert_enrolled(reasons, mismatches)
+
+    def test_control_one_valid_txt_rr_among_other_records_is_registered(self):
+        # The per-RR rule counts TXT RRs only: the SRV RRset may hold several records.
+        self.answers[(INSTANCE, 'SRV')] = Answer(((0, 0, 47113, 'cael.example.org.'), (1, 0, 47114, 'cael.example.org.')), 120)
+        for command, result in self.outputs().items():
+            with self.subTest(command=command):
+                self.assertEqual([(r['station'], len(r['locators'])) for r in result['stations']], [('cael', 2)])
+                self.assertEqual(result['enrolled'], [])
+
+    def test_control_a_streams_disagreement_alone_stays_registered(self):
+        # The manifest names the catalog and TXT never adds a stream, so `streams` is an alert, not a lapse.
+        self.answers[(INSTANCE, 'TXT')] = self.txt('txtvers=1', f'sid={self.sid}', 'streams=ops.alarm,hymn,ops.private')
+        for command, result in self.outputs().items():
+            with self.subTest(command=command):
+                self.assertEqual([(r['station'], r['mismatches']) for r in result['stations']], [('cael', ['streams'])])
+                self.assertEqual(result['enrolled'], [])
+                self.assertNotIn('ops.private', json.dumps(result))
+
+    def test_registered_and_enrolled_side_by_side(self):
+        self.answers[(SERVICE, 'PTR')] = Answer((RUNE, INSTANCE), 300)   # rune's lease lapsed: PTR only
+        for command, result in self.outputs().items():
+            with self.subTest(command=command):
+                self.assertEqual([r['station'] for r in result['stations']], ['cael'])
+                self.assertEqual([(e['station'], e['reasons']) for e in result['enrolled']],
+                                 [('rune', ['srv-absent', 'txt-absent'])])
+
+    def test_find_lists_only_matching_enrolled_stations_and_asks_only_for_theirs(self):
+        self.answers[(SERVICE, 'PTR')] = Answer((RUNE, INSTANCE), 300)
+        del self.answers[(INSTANCE, 'SRV')], self.answers[(INSTANCE, 'TXT')]
+        resolver = FakeResolver(self.answers)
+        result = dns_browse.find('example.org', ['streams=ops.*'], manifest=self.manifest, query=resolver.resolve)
+        self.assertEqual(result['stations'], [])
+        self.assertEqual([(e['station'], e['matched_on'][0]['values']) for e in result['enrolled']],
+                         [('cael', ['ops.alarm'])])
+        self.assertEqual(resolver.calls, [(SERVICE, 'PTR'), (INSTANCE, 'SRV'), (INSTANCE, 'TXT')])
+
+    def test_find_entries_are_the_browse_entries_plus_matched_on(self):
+        self.answers[(SERVICE, 'PTR')] = Answer((RUNE, INSTANCE), 300)
+        outputs = self.outputs()
+        for key in ('stations', 'enrolled'):
+            with self.subTest(key=key):
+                found = [dict(entry) for entry in outputs['dns-find'][key]]
+                for entry in found:
+                    entry.pop('matched_on')
+                self.assertEqual(found, outputs['dns-browse'][key])
 
 
 SOA_RDATA = 'ns.example.org. hostmaster.example.org. 2026120201 3600 600 86400 30'
@@ -571,12 +740,76 @@ class NegativeAnswerTests(unittest.TestCase):
         row = json.loads(out)['stations'][0]
         self.assertEqual((row['station'], row['locators'], row['mismatches'], row['ttl']),
                          ('cael', [{'target': 'cael.example.org.', 'port': 47113, 'priority': 0, 'weight': 0}], [], 120))
-        # A station whose SRV and TXT are absent under the zone's own SOA is still listed, with no locator.
+        # #217: a station whose SRV and TXT are absent under the zone's own SOA (a lapsed lease: the sweeper
+        # keeps the PTR) is enrolled, not registered. It is not in `stations`, and `enrolled` gives no locator.
         self.outcomes[(INSTANCE, 'SRV')] = self.negative(dns, 'nodata', 'example.org.')
         self.outcomes[(INSTANCE, 'TXT')] = self.negative(dns, 'nxdomain', 'example.org.')
         code, out, err = self.run_cli('dns-find', dns)
         self.assertEqual((code, err), (0, ''))
-        self.assertEqual([(r['station'], r['locators']) for r in json.loads(out)['stations']], [('cael', [])])
+        result = json.loads(out)
+        self.assertEqual(result['stations'], [])
+        self.assertEqual([(e['station'], e['reasons']) for e in result['enrolled']],
+                         [('cael', ['srv-absent', 'txt-absent'])])
+        self.assertNotIn('locators', result['enrolled'][0])
+
+    def positive(self):
+        sid = self.cael.key_id.hex()
+        return {
+            (SERVICE, 'PTR'): Reply(300, [types.SimpleNamespace(target=INSTANCE)]),
+            (INSTANCE, 'SRV'): Reply(120, [types.SimpleNamespace(priority=0, weight=0, port=47113,
+                                                                  target='cael.example.org.')]),
+            (INSTANCE, 'TXT'): Reply(120, [types.SimpleNamespace(strings=(b'txtvers=1', f'sid={sid}'.encode(),
+                                                                         b'streams=ops.alarm'))]),
+        }
+
+    def test_ptr_only_is_enrolled_in_both_commands(self):
+        dns = fake_dnspython(self.outcome)
+        self.outcomes = self.positive()
+        self.outcomes[(INSTANCE, 'SRV')] = self.negative(dns, 'nxdomain', 'example.org.')
+        self.outcomes[(INSTANCE, 'TXT')] = self.negative(dns, 'nodata', 'Example.ORG.')
+        for command in ('dns-find', 'dns-browse'):
+            with self.subTest(command=command):
+                code, out, err = self.run_cli(command, dns)
+                self.assertEqual((code, err), (0, ''))
+                result = json.loads(out)
+                self.assertEqual(result['stations'], [])
+                self.assertEqual([(e['station'], e['reasons']) for e in result['enrolled']],
+                                 [('cael', ['srv-absent', 'txt-absent'])])
+
+    def test_txt_split_across_two_rrs_is_enrolled_in_both_commands(self):
+        # Through the real DnsPythonResolver, which keeps each TXT RR as its own tuple (review 6172164860).
+        dns = fake_dnspython(self.outcome)
+        sid = self.cael.key_id.hex()
+        self.outcomes = self.positive()
+        self.outcomes[(INSTANCE, 'TXT')] = Reply(120, [types.SimpleNamespace(strings=(b'txtvers=1', f'sid={sid}'.encode())),
+                                                       types.SimpleNamespace(strings=(b'streams=ops.alarm',))])
+        for command in ('dns-find', 'dns-browse'):
+            with self.subTest(command=command):
+                code, out, err = self.run_cli(command, dns)
+                self.assertEqual((code, err), (0, ''))
+                result = json.loads(out)
+                self.assertEqual(result['stations'], [])
+                self.assertEqual([(e['station'], e['reasons']) for e in result['enrolled']], [('cael', ['txt-ambiguous'])])
+                self.assertNotIn('47113', out)
+
+    def test_control_an_instance_query_that_fails_is_an_error_never_enrolled(self):
+        # A foreign or missing SOA, a timeout or SERVFAIL on SRV or TXT says nothing about the registration.
+        dns = fake_dnspython(self.outcome)
+        failures = {
+            'foreign soa': lambda: self.negative(dns, 'nxdomain', '.'),
+            'no soa': lambda: self.negative(dns, 'nodata', None),
+            'timeout': lambda: dns['dns.exception'].Timeout('timed out'),
+            'servfail': lambda: dns['dns.resolver'].NoNameservers('SERVFAIL'),
+        }
+        for command in ('dns-find', 'dns-browse'):
+            for kind in ('SRV', 'TXT'):
+                for label, failure in failures.items():
+                    with self.subTest(command=command, kind=kind, failure=label):
+                        self.outcomes = self.positive()
+                        self.outcomes[(INSTANCE, kind)] = failure()
+                        code, out, err = self.run_cli(command, dns)
+                        self.assertEqual((code, out), (1, ''))
+                        self.assertIn(f'{command}: DNS {kind} {INSTANCE}: ', err)
 
     def test_control_timeout_and_servfail_are_errors(self):
         dns = fake_dnspython(self.outcome)
