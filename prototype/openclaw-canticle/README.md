@@ -550,6 +550,11 @@ CANTICLE_INTEROP=require node --test 'test/*.test.ts'   # fail, rather than skip
 - Each TXT RR is read by itself, as in the station's `dns_browse.py`. A station registers only with exactly
   one TXT RR, valid on its own; keys are never merged across RRs, and more than one TXT RR, whatever each
   holds, is `txt-ambiguous` (enrolled). A key repeated within one RR is `txt-invalid`.
+- TXT bytes are UTF-8, as the station reads them. node:dns returns each TXT character-string one char per byte
+  (latin1; checked for all 256 byte values on Node 24 and 26), so the system reader recovers the bytes and
+  decodes them as UTF-8. Two checks, as `dns_browse.py`'s replacement decode and U+FFFD check: an RR with bytes
+  that are not UTF-8 is `txt-invalid`, and so is one holding U+FFFD (`EF BF BD` is valid UTF-8 for it) in any
+  key or value. Valid non-ASCII UTF-8 is read as text, and a leading BOM is kept as a character.
 - Cache TTLs only ever come down from what the answer says: a record's TTL (capped at 300 s), a negative
   answer's min(SOA TTL, SOA minimum) (RFC 2308, capped at 60 s), and a TTL of 0 is not cached at all. An answer
   with no TTL (node:dns rows carry none) is cached 60 s. An `unverified-negative` has no TTL of its own: it is

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import dgram from "node:dgram";
+import { Resolver } from "node:dns/promises";
 import { mock, test } from "node:test";
 import { parseConfig } from "../src/config.ts";
 import { createSystemDns, Discoverer } from "../src/discover.ts";
@@ -570,4 +572,94 @@ test("an unverified negative is cached no longer than the PTR's known TTL; 60 s 
     await d.browse(domain);
     assert.equal(srvCalls, 2, `ptr ttl ${ptrTtl}: expired after ${held} s`);
   }
+});
+
+// 🌫 on #224: TXT bytes through the real node:dns path. node:dns hands back each TXT chunk one char per byte
+// (latin1: checked for all 256 byte values on Node 24.21 and 26.12 against a loopback responder), so a raw 0xFF
+// arrived as "ÿ" and a valid "é" as "Ã©". The reader now recovers the bytes and decodes them as UTF-8, as
+// dns_browse.py does ("replace"); an RR holding U+FFFD, decoded or literal, is txt-invalid there and here.
+
+const nameBytes = (name: string) => Buffer.concat([...name.replace(/\.$/, "").split(".").map((l) => Buffer.concat([Buffer.from([l.length]), Buffer.from(l)])), Buffer.from([0])]);
+const txtBytes = (chunks: Buffer[]) => Buffer.concat(chunks.flatMap((c) => [Buffer.from([c.length]), c]));
+/** A loopback-only DNS responder: `answers` maps "TYPE name." to one RR's rdata; anything else is NXDOMAIN. */
+async function loopbackDns(answers: Record<string, Buffer>) {
+  const sock = dgram.createSocket("udp4");
+  const types: Record<number, string> = { 12: "PTR", 33: "SRV", 16: "TXT" };
+  sock.on("message", (q, from) => {
+    const labels: string[] = [];
+    let i = 12;
+    while (q[i]) { labels.push(q.subarray(i + 1, i + 1 + q[i]!).toString().toLowerCase()); i += q[i]! + 1; }
+    const qtype = q.readUInt16BE(i + 1);
+    const rdata = answers[`${types[qtype]} ${labels.join(".")}.`];
+    const head = Buffer.from(q.subarray(0, 12));
+    head.writeUInt16BE(rdata ? 0x8580 : 0x8583, 2); // authoritative; NOERROR or NXDOMAIN
+    head.writeUInt16BE(1, 4); head.writeUInt16BE(rdata ? 1 : 0, 6); head.writeUInt32BE(0, 8);
+    const parts: Buffer[] = [head, q.subarray(12, i + 5)];
+    if (rdata) {
+      const rr = Buffer.alloc(12);
+      rr.writeUInt16BE(0xc00c, 0); rr.writeUInt16BE(qtype, 2); rr.writeUInt16BE(1, 4); rr.writeUInt32BE(120, 6); rr.writeUInt16BE(rdata.length, 10);
+      parts.push(rr, rdata);
+    }
+    sock.send(Buffer.concat(parts), from.port, from.address);
+  });
+  await new Promise<void>((resolve) => sock.bind(0, "127.0.0.1", resolve));
+  const resolver = () => { const r = new Resolver({ timeout: 1000, tries: 1 }); r.setServers([`127.0.0.1:${sock.address().port}`]); return r; };
+  return { dns: createSystemDns(resolver), close: () => sock.close() };
+}
+const srvBytes = () => { const b = Buffer.alloc(6); b.writeUInt16BE(0, 0); b.writeUInt16BE(0, 2); b.writeUInt16BE(47113, 4); return Buffer.concat([b, nameBytes("cael.example.org")]); };
+const validTxtChunks = () => (txtRecord()[0]?.entries ?? []).map((e) => Buffer.from(e));
+/** The valid record's chunks plus `extra`; `streamsTail` appends raw bytes to the `streams=hymn` chunk itself. */
+async function overLoopback(extra: Buffer[], streamsTail?: Buffer) {
+  const base = validTxtChunks().map((c) => streamsTail && c.toString() === "streams=hymn" ? Buffer.concat([c, streamsTail]) : c);
+  const server = await loopbackDns({
+    [`PTR ${service}`]: nameBytes(instance),
+    [`SRV ${instance}`]: srvBytes(),
+    [`TXT ${instance}`]: txtBytes([...base, ...extra]),
+  });
+  try {
+    return { entries: (await server.dns(instance, "TXT") as { entries: string[] }[])[0]?.entries, result: await new Discoverer(config(), server.dns).browse(domain) };
+  } finally {
+    server.close();
+  }
+}
+
+// Two independent checks: bytes that are not UTF-8 (a fatal decode), and U+FFFD in the decoded text (EF BF BD is
+// valid UTF-8 for it, and dns_browse.py rejects it anywhere in a TXT string), in a known field or an extension one.
+const FF = Buffer.from([0xff]);
+const FFFD = Buffer.from([0xef, 0xbf, 0xbd]);
+for (const [label, extra, streamsTail] of [
+  ["a raw 0xFF byte in an extension field", [Buffer.concat([Buffer.from("note="), FF])], undefined],
+  ["a raw 0xFF byte in streams (a known field)", [], FF],
+  ["a truncated UTF-8 sequence", [Buffer.from([0x6e, 0x6f, 0x74, 0x65, 0x3d, 0xc3])], undefined],
+  ["EF BF BD (U+FFFD) in an extension field", [Buffer.concat([Buffer.from("note="), FFFD])], undefined],
+  ["EF BF BD (U+FFFD) in streams (a known field)", [], FFFD],
+] as [string, Buffer[], Buffer | undefined][]) {
+  test(`node:dns, loopback: a TXT RR with ${label} is txt-invalid, enrolled, no locator`, async () => {
+    const { result } = await overLoopback(extra, streamsTail);
+    assert.deepEqual(result.stations, [], label);
+    assert.deepEqual(result.enrolled[0]?.reasons, ["txt-invalid"], label);
+    assert.equal("locators" in (result.enrolled[0] ?? {}), false, label);
+  });
+}
+
+test("node:dns, loopback: valid multi-byte UTF-8 decodes as UTF-8 and stays registered, as Python accepts it", async () => {
+  const { entries, result } = await overLoopback([Buffer.from("note=\u00e9", "utf8")]);
+  assert.equal(entries?.at(-1), "note=\u00e9");
+  assert.deepEqual(result.stations.map((s) => s.station), ["cael"]);
+});
+
+test("node:dns, loopback: a pure-ASCII TXT is registered, with its locator (control)", async () => {
+  const { entries, result } = await overLoopback([Buffer.from("note=plain")]);
+  assert.equal(entries?.at(-1), "note=plain");
+  assert.deepEqual(result.stations[0]?.locators, [{ target: "cael.example.org.", port: 47113, priority: 0, weight: 0 }]);
+});
+
+test("node:dns, loopback: a leading BOM is kept as a character, as Python's decode keeps it", async () => {
+  const { entries } = await overLoopback([Buffer.from([0xef, 0xbb, 0xbf, 0x6e, 0x3d, 0x31])]);
+  assert.equal(entries?.at(-1), "\ufeffn=1");
+});
+
+test("a reader's TXT string holding U+FFFD is txt-invalid (the rule is the reader-independent half)", async () => {
+  const result = await browse(zone({ srv: SRV, txt: [{ type: "TXT", ttl: 120, entries: [...(txtRecord()[0]?.entries ?? []), "note=\ufffd"] }] }));
+  assert.deepEqual(result.enrolled[0]?.reasons, ["txt-invalid"]);
 });

@@ -72,6 +72,12 @@ const within = (name: string, zone: string) => name === zone || name.endsWith(`.
  * its authority section, so it cannot say which zone's SOA the answer came under. It reports `soa: null`. An
  * absence it cannot verify is not an absence: on the service it is an error, and on a station's SRV or TXT it
  * is `unverified-negative`, never a locator. A timeout, SERVFAIL or any other failure is thrown as it comes.
+ *
+ * TXT: node:dns hands back each character-string one char per byte (latin1; checked for all 256 byte values on
+ * Node 24.21 and 26.12 against a loopback responder), so the bytes are recovered exactly and decoded as UTF-8,
+ * fatally. An RR with any string that is not UTF-8 is returned with no entries, which readTxt counts as malformed
+ * (`txt-invalid`), as dns_browse.py's replacement decode and U+FFFD check do. A char above 0xFF would mean the
+ * bytes cannot be recovered (never seen); that RR is malformed too. readTxt separately rejects U+FFFD itself.
  */
 export function createSystemDns(makeResolver: () => TypedResolver = () => new Resolver()): DnsReader {
   return async (name, kind) => {
@@ -82,7 +88,10 @@ export function createSystemDns(makeResolver: () => TypedResolver = () => new Re
         ? resolver.resolvePtr(name).then((rows) => rows.slice(0, MAX_INSTANCES + 1).map((value) => ({ type: kind, value })))
         : kind === "SRV"
           ? resolver.resolveSrv(name).then((rows) => rows.slice(0, MAX_RECORDS).map((row) => ({ type: kind, ...row })))
-          : resolver.resolveTxt(name).then((rows) => rows.slice(0, MAX_RECORDS).map((entries) => ({ type: kind, entries })));
+          : resolver.resolveTxt(name).then((rows) => rows.slice(0, MAX_RECORDS).map((chunks) => {
+            const entries = utf8Of(chunks);
+            return entries ? { type: kind, entries } : { type: kind }; // no entries: a malformed RR
+          }));
       return await Promise.race([
         lookup,
         new Promise<never>((_, reject) => { timer = setTimeout(() => { resolver.cancel(); reject(new Error("DNS timeout")); }, 2000); }),
@@ -100,6 +109,20 @@ export function createSystemDns(makeResolver: () => TypedResolver = () => new Re
 
 export const systemDns: DnsReader = createSystemDns();
 
+// fatal: bytes that are not UTF-8 throw. ignoreBOM keeps a leading U+FEFF as a character, as Python's decode does.
+const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+/** One TXT RR's node:dns chunks (one char per byte) back to bytes, decoded as UTF-8; null if any is not UTF-8. */
+function utf8Of(chunks: string[]): string[] | null {
+  try {
+    return chunks.map((chunk) => {
+      if (/[^\x00-\xff]/.test(chunk)) throw new TypeError("not one char per byte");
+      return UTF8.decode(Buffer.from(chunk, "latin1"));
+    });
+  } catch {
+    return null;
+  }
+}
+
 /** `unverified`: a negative answer with no SOA seen, so neither a record nor a shown absence. */
 type Answer = { records: RecordHint[]; ttl: number; unverified?: true };
 /**
@@ -115,7 +138,8 @@ type TxtRead = { invalid: boolean; hints: Map<string, string> };
 function readTxt(r: RecordHint): TxtRead {
   const hints = new Map<string, string>();
   const entries = r.entries;
-  if (!Array.isArray(entries) || entries.length > 32 || entries.some((x) => typeof x !== "string") ||
+  // As dns_browse.py: an RR holding U+FFFD, in any key or value, is malformed (EF BF BD is valid UTF-8 for it).
+  if (!Array.isArray(entries) || entries.length > 32 || entries.some((x) => typeof x !== "string" || x.includes("\ufffd")) ||
       entries.reduce((n, x) => n + Buffer.byteLength(x), 0) > 4096) return { invalid: true, hints };
   const seenKeys = new Set<string>();
   let invalid = false;
