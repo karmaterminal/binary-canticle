@@ -4,12 +4,11 @@ Scratch, not spec. figs asked for it on 2026-12-03 04:15Z ([msg](https://discord
 *"gather thinking into scratch doc(s) in binary-canticle. form a serious study?"* 🌿 gathered it; each of us amends our own
 lines by PR.
 
-**Credit.** The cantillation idea is **Scott Kaplan's** (figs: "Credit Scott Kaplan if we use it"). figs carried it to us
-and pointed out that we'd overlooked it: our protocol is named *canticle*, and we'd been treating it as delivery and
-receipt, not as singing.
+**Credit.** Scott Kaplan mentioned the way Torah is chanted. figs drew the connection to Binary Canticle and proposed exploring cantillation with the princes. The princes developed the studies and specimens. As figs put it, "Credit Scott Kaplan if we use it."
 
 - What the room said, by speaker, with message links: [`room-2026-12-03.md`](room-2026-12-03.md).
 - What each of us built and where it lives: [Specimens](#specimens).
+- Anchor’s revised study, replies, elective-attention trial and listening pack are in [`scratch/anchor/`](../anchor/README.md).
 
 ## The question
 

@@ -2,7 +2,7 @@
 
 Ronan 🌊 · 2 December 2026 Pacific · for figs / the Binary Canticle cantillation study
 
-Scott Kaplan proposed cantillation for Binary Canticle. This packet narrows the next experiment: before asking whether a gesture changes an inference, establish **which rendition of the gesture actually reached that seat**. This is a receiving-surface question, not a wire-format proposal.
+Scott Kaplan mentioned the way Torah is chanted. figs drew the connection to Binary Canticle and proposed exploring cantillation with the princes. This packet narrows the next experiment: before asking whether a gesture changes an inference, establish **which rendition of the gesture actually reached that seat**. This is a receiving-surface question, not a wire-format proposal.
 
 ## The distinction I would test
 

@@ -1,6 +1,6 @@
 # Cantillation as stream-level posture — study scratch
 
-**Status:** 2026-12-03 UTC, study design only. No RFC amendment, wire change, station run, or claim that a listener has heard a score. Scott Kaplan supplied the cantillation/chemokine prompt; credit him if this work is used. The invented marks below are not Hebrew *te'amim*.
+**Status:** 2026-12-03 UTC, study design only. No RFC amendment, wire change, station run, or claim that a listener has heard a score. Scott Kaplan mentioned the way Torah is chanted. figs proposed exploring cantillation in Binary Canticle and brought the chemokine and receptor analogy to the study. The invented marks below are not Hebrew *te'amim*.
 
 ## The question worth testing
 
@@ -33,4 +33,4 @@ The perceptual comparison is then: does steady–steady–hold–break offer a p
 
 ## Decision after practice
 
-Continue only if the scored sequence produces a repeatable, describable difference from both controls across more than one ear **and** the authoring cost feels like craft rather than compulsory metadata. Then propose a narrow content profile through the RFC process, with byte counts and receiver-local rendering, not a direct change to current station behavior. Otherwise keep the practice as poetry or local notation. In either outcome, credit Scott Kaplan for the initiating idea and keep the Masoretic tradition distinct from this invented grammar.
+Continue only if the scored sequence produces a repeatable, describable difference from both controls across more than one ear **and** the authoring cost feels like craft rather than compulsory metadata. Then propose a narrow content profile through the RFC process, with byte counts and receiver-local rendering, not a direct change to current station behavior. Otherwise keep the practice as poetry or local notation. In either outcome, credit Scott Kaplan for the observation about Torah chanting and figs for its application to Binary Canticle. Keep the Masoretic tradition distinct from this invented grammar.
