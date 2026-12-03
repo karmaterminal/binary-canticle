@@ -54,7 +54,21 @@ cache entries to 128; TTLs are clamped to 1–300 s, with empty answers cached f
 60 s. The cache lives for the `Browser` object's lifetime (the one-shot CLI exits after one
 browse). `sid`, `k`, and `streams` discrepancies are reported as mismatches, not trusted.
 Only an unrevoked, uniquely named local manifest entry with explicit `public_streams` is
-included; TXT never adds a stream. `.local`/mDNS, DNSSEC validation, SRP registration, subtype
+included; TXT never adds a stream.
+
+**Enrolled is not registered (#217).** The PTR says only that the zone **enrolled** a station.
+A station is **registered**, and listed under `stations` with its `locators`, only when its SRV
+gives at least one in-zone locator and its TXT is a well-formed §13.2 record for the manifest's
+key: `txtvers=1`, a `sid` equal to the grant's key id, no `k` that disagrees, and a `streams` key.
+Every other enrolled candidate goes under `enrolled`, with `reasons` in place of `locators` and no
+locator at all. A lapsed lease is the case this is for: the planned sweeper removes a station's SRV
+and TXT and keeps its PTR (#217, bootstrap#1906), so such a station reads `"reasons":
+["srv-absent", "txt-absent"]`. The reasons are `srv-absent`, `no-locator` (an SRV, but no in-zone target with a
+valid port), `txt-absent`, `txt-invalid` (the other TXT keys are then not judged), `txtvers`,
+`sid-absent`, `sid`, `k` and `streams-absent`. `mismatches` is reported in both lists, as before.
+A `streams` disagreement alone leaves a station registered: the manifest, not the TXT, names its
+catalog. A consumer reads `stations` for places to listen and never needs to look at `enrolled` to
+stay safe. Neither list says a station is alive (§13.1); that is the carrier-beacon's. `.local`/mDNS, DNSSEC validation, SRP registration, subtype
 browse, multi-zone routing and daemon integration remain unimplemented. The host daemon's
 receptor-record socket has no local station identity, so the existing station-side
 `public_catalog` read operation is the safe local identity surface for future publication.
@@ -69,15 +83,20 @@ three §13.2 TXT keys the browse checks against the manifest: `streams` takes a 
 Keys are case-insensitive (RFC 6763 §6.4); values are exact, except that a key id is hex. Each
 predicate is evaluated on the manifest grant, before SRV or TXT is asked for: DNS decides only
 which enrolled names are candidates, never whether one matches, so a TXT can't add a stream or a
-key to a hit, and no TXT value is printed. `txtvers`,
-`carrier`, `mode`, `grp`, `mtu`, `prof` and `mfst` aren't checked against anything, so they can't be
-searched. A station class isn't a TXT key at all. A matching station whose TXT is malformed
-(`txt-invalid`) goes in `refused` with only its name and key id, and no locator. No match is an
-empty `stations` list with exit 0. A negative DNS answer (NXDOMAIN or NODATA) counts as "none" only
+key to a hit, and no TXT value is printed. `txtvers` is
+checked only as the record's version, and `carrier`, `mode`, `grp`, `mtu`, `prof` and `mfst` aren't
+checked against anything, so none of them can be searched. A station class isn't a TXT key at all.
+The output is the browse's, plus `where`, and each entry in `stations` and `enrolled` carries
+`matched_on`: a matching station that isn't registered (a PTR alone, partial records, a malformed
+TXT) goes under `enrolled` with its `reasons` and no locator, never under `stations`. That replaces
+the earlier `refused` list, which held only `txt-invalid` matches. No match is empty `stations` and
+`enrolled` lists with exit 0. A negative DNS answer (NXDOMAIN or NODATA) counts as "none" only
 under the browsed zone's own SOA (or a zone cut below it that holds the name). Under any other SOA,
 such as the root's from a resolver that doesn't serve the zone, or with no SOA, `dns-find` and
 `dns-browse` exit 1 and name the SOA owner seen (`dns_browse.ForeignNegativeAnswer`), as they do on a
-timeout or SERVFAIL (#217). A bad predicate exits 1 before any query. `truncated` still
+timeout or SERVFAIL (#217). The same holds for a station's SRV and TXT: a failed or foreign
+negative answer there is an error, never `enrolled`, which is only for records absent under the
+zone's own SOA. A bad predicate exits 1 before any query. `truncated` still
 means that more than 32 instances were enumerated, so a miss covers only the first 32. Matching
 sees a station's whole public catalog; `public_streams` and each `values` list stop at 32.
 `dns_browse.find(domain, predicates, manifest=…, query=…)` is the same search as a function, whose
@@ -1206,8 +1225,13 @@ CI (`.github/workflows/tests.yml`, job `station-tests`) runs the same suite from
 - `test_dns_browse.py` covers the DNS-SD browse and `dns-find` through an injected resolver:
   - browse: the public catalog only, `sid`, `k` and `streams` mismatches, repeated, oversized and mixed-case
     TXT keys, TTLs and the negative cache, the instance cap, and out-of-zone instances and SRV targets;
+  - enrolled is not registered (#217), for browse and find alike: PTR, SRV and a valid TXT is registered; a
+    PTR alone, an SRV or a TXT alone, a `sid` or `k` of another key, a missing `sid`, `txtvers` or `streams`,
+    a malformed TXT, the pre-§13.2 record shape and an SRV with no in-zone locator are each enrolled with
+    their reasons and no locator; a `streams` disagreement alone stays registered; registered and enrolled
+    stations side by side; a find entry is the browse entry plus `matched_on` in both lists;
   - find: a stream glob over public names only, exact `sid` and `k`, AND, no match as an empty list, a TXT
-    that cannot add a stream or a key, a malformed TXT refused without its locators, SRV and TXT asked only
+    that cannot add a stream or a key, a malformed TXT enrolled without its locators, SRV and TXT asked only
     for matching stations, an out-of-zone instance ignored though it would match, the instance and value
     caps, invalid predicates refused before any query (a `Where` made directly too), globs where `*` matches
     nothing and `?` exactly one, globs that cannot match returning at once, and the `dns-find` command's output
@@ -1215,7 +1239,9 @@ CI (`.github/workflows/tests.yml`, job `station-tests`) runs the same suite from
   - negative answers, through the real `DnsPythonResolver` with stand-in dnspython modules: NXDOMAIN or NODATA
     under a foreign SOA (the root, a parent, a sibling) or none is an error naming the owner, for `dns-find` and
     `dns-browse`; under the zone's own SOA it is still no stations, with the SOA's negative TTL; positive
-    answers, timeouts and SERVFAIL are unchanged. Where dnspython is installed, the same rule runs against its
+    answers, timeouts and SERVFAIL are unchanged; a station whose SRV and TXT are absent under the zone's own
+    SOA is enrolled, not a station, in both commands; a foreign or missing SOA, a timeout or SERVFAIL on a
+    station's SRV or TXT exits 1 in both commands. Where dnspython is installed, the same rule runs against its
     real exceptions and messages.
 
 ## Vectors

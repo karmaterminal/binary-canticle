@@ -4,6 +4,10 @@ The resolver boundary returns (records, TTL). An empty answer counts only when i
 browsed zone's own SOA, and then uses its negative TTL (the SOA minimum); a negative answer under any
 other SOA, or none, is an error (ForeignNegativeAnswer), never "no stations". No discovered address
 is opened or joined here.
+A PTR says only that the zone enrolled a station. It is registered, and listed under "stations" with
+its locators, only when its SRV gives an in-zone locator and its TXT is a valid §13.2 record for the
+manifest's key. Every other enrolled candidate is listed under "enrolled", with its reasons and no
+locator: a lapsed lease leaves the PTR in place (#217).
 find() is the browse filtered by predicates on the TXT keys the browse cross-checks.
 """
 from __future__ import annotations
@@ -27,6 +31,7 @@ _NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 # Stream-name characters (ids.STREAM_NAME_RE) plus the two wildcards; 64 bytes, as a stream name.
 _GLOB = re.compile(r"[a-z0-9.*?-]{1,64}")
 _SID = re.compile(r"[0-9a-f]{16}")
+TXTVERS = "1"
 
 
 @dataclass(frozen=True)
@@ -264,19 +269,23 @@ class Browser:
 
     def browse(self):
         ptr, candidates = self._candidates()
-        rows = [self._row(instance, grant, ptr) for instance, grant in candidates]
-        return {"domain": self.domain, "stations": rows, "truncated": len(ptr.records) > MAX_INSTANCES,
-                "authority": AUTHORITY}
+        stations, enrolled = [], []
+        for instance, grant in candidates:
+            registered, entry = self._entry(instance, grant, ptr)
+            (stations if registered else enrolled).append(entry)
+        return {"domain": self.domain, "stations": stations, "enrolled": enrolled,
+                "truncated": len(ptr.records) > MAX_INSTANCES, "authority": AUTHORITY}
 
     def find(self, predicates):
         """The browse rows whose grant satisfies every predicate, each with what it matched on.
 
         Predicates are evaluated on the manifest grant only, before SRV or TXT is asked for, so DNS
-        never makes a station match. A matching station whose TXT is malformed is refused, not a hit.
+        never makes a station match. A matching station that is not registered (a PTR alone, partial or
+        invalid records) is listed under "enrolled", never as a hit.
         """
         where = parse_where(predicates)
         ptr, candidates = self._candidates()
-        hits, refused = [], []
+        hits, enrolled = [], []
         for instance, grant in candidates:
             matched = []
             for w in where:
@@ -286,16 +295,22 @@ class Browser:
                 matched.append({"key": w.key, "pattern": w.pattern, "values": values[:MAX_PUBLIC_STREAMS],
                                 "values_truncated": len(values) > MAX_PUBLIC_STREAMS})
             else:
-                row = self._row(instance, grant, ptr)
-                if "txt-invalid" in row["mismatches"]:
-                    refused.append({"station": row["station"], "key_id": row["key_id"], "reason": "txt-invalid"})
-                else:
-                    hits.append({**row, "matched_on": matched})
+                registered, entry = self._entry(instance, grant, ptr)
+                (hits if registered else enrolled).append({**entry, "matched_on": matched})
         return {"domain": self.domain, "where": [{"key": w.key, "pattern": w.pattern} for w in where],
-                "stations": hits, "refused": refused, "truncated": len(ptr.records) > MAX_INSTANCES,
+                "stations": hits, "enrolled": enrolled, "truncated": len(ptr.records) > MAX_INSTANCES,
                 "authority": AUTHORITY}
 
-    def _row(self, instance, grant, ptr):
+    def _entry(self, instance, grant, ptr):
+        """(registered, entry) for one enrolled candidate.
+
+        Registered means an SRV with at least one in-zone locator, and a well-formed TXT with
+        `txtvers=1`, a `sid` equal to the grant's key id, no disagreeing `k`, and a `streams` key. The
+        entry is then the station row, with its locators. Otherwise the entry has `reasons` in their
+        place, and no locator is given: an enrolled name is not a place to listen. Mismatches are
+        reported either way (§13.4); a `streams` disagreement alone is only that, since the manifest,
+        not the TXT, names the catalog.
+        """
         srv = self._query(instance, "SRV")
         txt = self._query(instance, "TXT")
         hints = {}
@@ -334,9 +349,30 @@ class Browser:
                 mismatches.append("srv-target")
                 continue
             endpoints.append({"target": target, "port": port, "priority": priority, "weight": weight})
-        return {"station": grant.name, "key_id": grant.key_id.hex(),
-                "public_streams": list(grant.public_streams[:MAX_PUBLIC_STREAMS]),
-                "public_streams_truncated": len(grant.public_streams) > MAX_PUBLIC_STREAMS,
-                "locators": endpoints,
-                "mismatches": sorted(set(mismatches)),
-                "ttl": min(ptr.ttl, srv.ttl, txt.ttl)}
+        reasons = []
+        if not srv.records:
+            reasons.append("srv-absent")
+        elif not endpoints:
+            reasons.append("no-locator")
+        if not txt.records:
+            reasons.append("txt-absent")
+        elif txt_invalid:
+            reasons.append("txt-invalid")
+        else:
+            if hints.get("txtvers") != TXTVERS:
+                reasons.append("txtvers")
+            if "sid" not in hints:
+                reasons.append("sid-absent")
+            reasons += [key for key in ("sid", "k") if key in mismatches]
+            if "streams" not in hints:
+                reasons.append("streams-absent")
+        entry = {"station": grant.name, "key_id": grant.key_id.hex(),
+                 "public_streams": list(grant.public_streams[:MAX_PUBLIC_STREAMS]),
+                 "public_streams_truncated": len(grant.public_streams) > MAX_PUBLIC_STREAMS}
+        if reasons:
+            entry["reasons"] = sorted(reasons)
+        else:
+            entry["locators"] = endpoints
+        entry["mismatches"] = sorted(set(mismatches))
+        entry["ttl"] = min(ptr.ttl, srv.ttl, txt.ttl)
+        return not reasons, entry
