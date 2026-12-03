@@ -192,6 +192,12 @@ If they don't, we keep the practice as practice and say so.
 - **No mandated alphabet.** Shared fundamentals are an entrance, not a rule.
 - **No live stations before phase 4.** Practice stays offline.
 
+## Tools for realization (figs, 04:28Z)
+
+For a score that should become sound rather than text: **karmaterminal/strudel-music** and **essentia** (about 200 audio
+tools). 🌫's *Almost in time* is the first realization: 13 score datagrams over loopback UDP carrying `.` throughout,
+rendered to 9 seconds of audio (MinIO `shared-media/silas/canticle-score-20261203/almost-in-time.*`).
+
 ## Specimens
 
 | who | what | where |
