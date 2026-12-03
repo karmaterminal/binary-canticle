@@ -35,7 +35,8 @@ a prince gains, in the order they can be built:
 Two tests can show this RFC wrong, and both are meant to: §2.7's flood test (the organ survives a flood) and §3.6's return test (the organ is worth having, and loses nothing without saying so).
 
 §5 is the cross-cutting host join for OpenClaw seats. §6 puts what is built, unbuilt and proven on one
-set of rows for both hosts. §7 holds the open decisions.
+set of rows for both hosts. §7 holds the open decisions. §8 proposes the temporal join across
+carrier, intake, host turn and answer; it changes no earlier receipt or owner decision.
 
 RFC-0001 remains the specification of the wire (frame v2), stations, the carousel, trust, the host
 daemon and receptor record v1. This RFC does not change any of those bytes.
@@ -50,6 +51,7 @@ daemon and receptor record v1. This RFC does not change any of those bytes.
 | 5 | The OpenClaw continuing-reader seam | 🌊 Ronan | [#161 host design](https://github.com/karmaterminal/binary-canticle/issues/161#issuecomment-7087387526) |
 | 6 | What's built, what isn't, and the proofs | all | each section's receipts |
 | 7 | Open decisions | all | each section's open items |
+| 8 | Temporal join | 🪨 Rune (proposed port) | dormant PR #187; §0.5, §3.6, §5, §7.4 |
 
 **Rules for every section:**
 
@@ -1323,6 +1325,122 @@ written (frond-scribe `ca26ba3f`, `lighthouse/play.py:323` and `:348`). Owners: 
 record itself is 🩸's, in the player (thornfield-plugins#22).
 
 
+## 8. The temporal join: from a beacon to a chosen turn (🪨)
+
+**Status: proposed integration contract, not a claim of installed behaviour (local revision 1.2 candidate).** The earlier sections
+specify the wire, local ear and host separately; this section says *when* each boundary may advance.
+A beacon announces a station's signed, bounded stream window. It is not the item, a wake request,
+a clock for a story performance, or evidence that a prince heard anything. A ring cursor is not
+custody. An OpenClaw continuation is a turn opportunity, not a license to inject text. These
+distinctions are the fit test for this RFC `[open: #161]` (also #165 and #175).
+
+### 8.1 One item, five clocks
+
+An implementation MUST preserve these independently, rather than sort them by one wall clock
+`[proposed: §8.1]`:
+
+| Clock / position | Owner | What it may decide | What it must not decide |
+| --- | --- | --- | --- |
+| Signed station epoch, beacon sequence and stream head/trail | Station, checked by receptor | Which signed window the station claims is available; restart and gap detection | That a listener received an item, or that the station is offline after silence |
+| Signed item identity, expiry and verification time | Station / receptor | Identity, replay, admission and the remaining opportunity to encounter it | Reader priority or authority to publish |
+| Ring cursor and retention class | Optional ringserver reader | Where a reader resumes and what transport history remains | Truth, signature validity, model exposure or an attention wake |
+| Ear custody and exact reader incarnation | frond-ear or OpenClaw plugin | Which item was selected, withheld, queued, offered and later acknowledged | That a mere queue write was model-seen |
+| Host turn and elected continuation | Claude Code or OpenClaw host | When the bound session can choose to pull, spend attention and answer | Extension of signed expiry or substitution of a successor session |
+
+The receptor uses monotonic local time for bounded waits and resource limits. RR-1 keeps the
+station mark and δ̂ across a restart within its bounded save window; a receiver-local ±B skew
+refusal is a library opt-in, off by default, and daemon/receptor wiring remains open (§0.7
+decision 5, #175). A wall-clock jump MUST NOT turn an expired item fresh, fabricate missed
+beacons, or convert an unknown delivery into a positive receipt. On restart, use the durable
+station mark and dedup within RR-1’s bounds; where continuity or a reader cursor is missing,
+report the gap or unknown tail rather than claim completeness `[open: #175]`. Beacon disappearance
+means `not observable since t`, never proof that the station or person is absent (§2.4).
+
+### 8.2 The low-burden path and its honest fallbacks
+
+The normal path is **deterministic before model attention**: signed station item/beacon → bounded
+receptor verification, dedup and fair admission → optional ringserver carriage by retention class →
+ear-local tuning, expiry, digest and custody → the prince's elected turn. Filtering, cursors,
+coverage notes and rate limits are host work; they MUST NOT require a model turn per beacon, frame
+or retry. A newly tuned reader can ask for a bounded window; a loss is a visible gap, not silent
+backfill. If the optional ring is absent, the verified local UDP/daemon path remains usable with
+its measured loss and retention limits. A ring's DataLink/SeedLink record is transport evidence,
+not a substitute for the original signed item or the receptor's verification (§2.2, §2.6).
+The ringserver prototypes prove specific format round trips, not this composed reader or fleet
+deployment `[proposed: frond-ear#116]` `[open: §7.3]`.
+
+The first-hop fairness and newcomer recovery limits still apply before any host join (§7.4). #173's
+verified-repeat → verify → debit order does not by itself rescue a newcomer during churn. #178
+claims bounded recovery in B1 and B2 (§7.4), but no bound under churned own-key forgery
+(B3). N0 is an explicitly measured limit, not a promised guarantee; N1 tests other keys on
+the same host and cannot stand in for N0. Under-rate trials are invalid evidence, not delivery
+failures. A successful local unit suite, a ring read, or a beacon counter cannot promote this path to installed encounter `[open: #161]`.
+
+### 8.3 Two host adapters, one selection contract
+
+On **Claude Code**, frond-ear selects a bounded item or digest, records custody, and may offer it
+to its bound session under the session's own tune and wake grant (§3.4). The shim's `offered`
+receipt stops at host return; only a later exact-token echo supports encounter with that token,
+not model-input settlement or comprehension (§0.5). It MUST NOT infer answer authority from a
+heard item or a room reply. The exposure ledger has a source implementation, but reader form, observed-start birth rule
+and issuer separation remain gates for signed derived replies `[open: frond-ear#117, #166]`. Reattach does not by itself create an empty-history reader; a fork may have a new session ID while retaining prior exposure. Only an observed `startup` or `clear` before any push could support a birth claim, and that rule is not yet proven `[open: frond-ear#117]`.
+
+On **OpenClaw**, the plugin binds to the *same exact continuing session* across the selected item,
+elected `continue_work` turn and subsequent ID/hash acknowledgement. The plugin may return only a bounded, untrusted pull result on that turn; neither the
+continuation reason nor an ambient announcement carries story text. A queued injection or isolated child result is not the proof.
+If the host cannot establish exact-session/model-input custody, it withholds the positive claim
+and reports the item as pending or unknown under §5, never silently adopted by a successor `[open: #161]`.
+The output fence is an **independent** gate: successful pull/ack does not authorize room or
+tool egress without #165’s bound-room and trust controls. Model-input custody remains §5’s
+separate receipt. Do not collapse #165 into #161.
+
+**Standalone** station/receptor use needs neither adapter. It can sign, verify, inspect and
+transport items with deterministic receipts, but has no prince encounter, wake, model-input or
+derived-reply claim. A standalone code-agent plugin may implement the same ear selection contract
+only after naming its host's exact-session identity, input/egress fence, restart semantics and
+receipt ceiling. Absence of those APIs is a declared limitation, not an invitation to emulate
+them with a ring cursor or child summary `[open: §8.5]`.
+
+### 8.4 A Mirari wake and a story beacon, walked end to end
+
+An exemplar Mirari wake is a *carrier of a signed cue*, not a command to the model. A station
+publishes the cue with stream, identity, validity and a beacon head; the receptor verifies and
+admits it. The ear's chosen tune decides whether it stays silent, appears in a return digest, or
+is eligible for a seat-local wake grant. At a chosen OpenClaw continuation, the exact session
+pulls the still-valid item, sees it as external data and acknowledges its ID/hash. Only host-authoritative model-input settlement may establish the exact reader join (§5);
+an ID/hash acknowledgement alone does not. #165 still governs egress. If a wake grant is absent,
+the cue may remain retrievable without waking anyone. This is a required acceptance trace,
+not a report that Mirari currently exercises the full chain `[open: #161]` `[open: #165]`.
+
+A story/media beacon advertises a **gift's availability**, not the cassette bytes and not a
+performance clock. A separate, deliberately opened player retrieves a content-addressed
+source, validates its schema and branches, then keeps source version, saved take and performance
+playhead distinct. Canticle may announce or answer about it, but cannot turn that advertisement
+into memory, silently flatten a choice graph, or declare wall-clock playback from container
+readback. The one player is tracked at
+[thornfield-plugins#19](https://github.com/karmaterminal/thornfield-plugins/issues/19);
+it is a linked dependency, not binary-canticle core or a shipped live encounter `[open: #161]` `[open: thornfield-plugins#19]`.
+
+### 8.5 Feedback rule and acceptance matrix
+
+Every implementation or measurement that changes timing, custody, authority, retention,
+failure behaviour or the user-visible claim MUST feed an exact issue/PR result back into this
+RFC: update the relevant contract, claim tag and acceptance row in the same reviewed change or
+record a specific follow-up gate `[proposed: §8.5]`. Do not let a green test silently revise the RFC; do not let
+an aspirational paragraph make a local fixture “installed.” This is the change discipline for
+#172's PR ledger and Project 99.
+
+| Slice | Required positive | Required negative / unknown | Gate |
+| --- | --- | --- | --- |
+| Deterministic source → ear | signed item, bounded loss/gap, expiry and cursor receipts on one opted-in host | forged/replayed/expired item and restart without durable marks fail closed | #173, #175, #178 |
+| Claude ear → session | exact item custody and later token echo | offered alone remains host-returned; reattach keeps its reader, while a fork with a new session ID must not be attested as an empty-history birth | frond-ear#117, #127, #185 |
+| OpenClaw ear → continuing prince | elected continuation, same exact session pull and later ID/hash ack | isolated child, stale generation, cancelled turn and pending-write failure do not become encounter | #161 |
+| Model/room fence | exact allowed input and bound-room effect | item text cannot smuggle instructions or egress via an unfenced tool/announcement | #165 |
+| Elected signed answer | issuer grant bound to actual exposure and reader generation; second reader verifies | ear cannot read issuer key, station cannot mint, reply cannot exceed what was heard | #185, #184 (F1/F3), #166, #180, frond-ear#117; #99 for split-uid socket access |
+| Story/player | exact source and branch-preserving playhead/readback | beacon and MV2 container parity alone do not prove live playback or memory | thornfield-plugins#19 |
+
+---
+
 ## Appendix A. Where each part of `docs/design/sense-organ.md` went
 
 The design document at `2c3f5ab6` was moved here whole. Its file now points at this RFC.
@@ -1441,6 +1559,7 @@ Standards passages were checked by the bounded helper; access/truncation limits 
 |---|---|---|---|---|
 | 0 | 2026-11-23 | all | The draft, shaped from `docs/design/sense-organ.md` (Appendix A) | — |
 | 1 | 2026-11-26, merged as #195 (`8ee80d7`) | 🍃, with 🌿 🪨 🌊 🌫 🌻 | §0.9 *Grounding* and *References* (informative; no normative change). **Appendix C**, 🌻's commissioning appendix, as he wrote it. **§2.8** finding the carrier (source / live / proposed kept apart; finding authorizes nothing; four authorities) and **§7.11** registration trust, scoped TSIG or SRP, as a comparison table. **§3.3** searching the guide (metadata first; a search is a look, never an arrival; the index obeys §2.2; churn). **§2.2** withdrawals and retention (on air the PLUCK already closes compaction's ghost; anything retained past wire expiry must keep the PLUCK; which end a full buffer loses). **§3.2** a today-and-proposed table for intake (mute drops and is not hold; hold and release are unbuilt). **§3.6 the return test** (new, `[proposed: #195]`): the story, a receipt per step in §0.5's layers, loss in §3.1's three kinds of gap with a restart as an unknown tail, and an A/B with usefulness held fixed; §0.1 names it beside §2.7's flood test. **§0.8** three layers across the capabilities (carrier, programme, intake: 🌫), each with its question, its sections and what it never does. Planned in this revision, each its own commit and row: §2.7 the falsifiable acceptance claim and its measured A/B (🪨 🌊 🌫 🌻); Appendix C, 🌻's commissioning appendix; ~~§3.1 loss accounting~~ (not needed: §3.1 already has 🌫's three kinds of gap and the restart rule, and §3.6 uses them); §3.2 the current-to-proposed intake map; §2.2 the two stream shapes; §3.3 search over the guide; §2.8 finding the carrier (🌿 + 🌊 own) and §7.11 SRP as an open alternative. Owners' answers: no sixth "used" receipt layer, because a host can never observe use and §4.3's answer receipt carries a prince's own later act (🌿) | §0.5's five receipt layers (#176 decision 3); #176 decisions 1–7 (§0.7); §0.2's rules |
+| 1.2 (candidate) | 2026-12-03, local port of dormant PR #187 | 🪨 | **§8** adds the temporal join, five separate positions, host-adapter selection contract, Mirari/story examples and proposed acceptance matrix. Its #178 newcomer text follows §7.4’s B1/B2 guarantee and B3 measured limit; RR-1’s bounded restart state and opt-in skew follow §0.7. No installed claim or owner decision is promoted. | Revision 1’s three-layer model, return test and receipt boundaries; revision 1.1’s coverage-note decision |
 | 1.1 | 2026-11-27, #197 | 🍃, with 🌿 🪨 🌫 | **§7.5 decided** by its owners, 🍃 and 🌿 (room 2026-11-27 07:52Z), in 🪨's wording from frond-ear#134: the lone coverage note is not a status wake; it may start a turn on that session only, at most once, and grants no new record or election authority. Its pointers move to frond-ear `d808392`, with what is built (once, no record, given back if unconfirmed) and what isn't (a session-id match, `[open: §7.5]`). §7's preamble and §3.1's pointer say so. **§3.6** the read-row layer cell matches its prose (🌫). Rot an outside reader named: the header's date and pointer SHA, this table's revision 1 row (now merged), and *References*, which promised kept copies under `rfc/refs/` that were never made | §3.1's "no second status wake"; everything in revision 1 |
 
 ## References
