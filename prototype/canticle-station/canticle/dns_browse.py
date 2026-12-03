@@ -1,7 +1,13 @@
 """Bounded, read-only DNS-SD locator browse (§13); never an authority or liveness source.
 
-The resolver boundary returns (records, TTL). Empty answers use the resolver's negative
-TTL (SOA minimum when available). No discovered address is opened or joined here.
+The resolver boundary returns (records, TTL). An empty answer counts only when it comes under the
+browsed zone's own SOA, and then uses its negative TTL (the SOA minimum); a negative answer under any
+other SOA, or none, is an error (ForeignNegativeAnswer), never "no stations". No discovered address
+is opened or joined here.
+A PTR says only that the zone enrolled a station. It is registered, and listed under "stations" with
+its locators, only when its SRV gives an in-zone locator and its TXT is a valid §13.2 record for the
+manifest's key. Every other enrolled candidate is listed under "enrolled", with its reasons and no
+locator: a lapsed lease leaves the PTR in place (#217).
 find() is the browse filtered by predicates on the TXT keys the browse cross-checks.
 """
 from __future__ import annotations
@@ -25,6 +31,7 @@ _NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 # Stream-name characters (ids.STREAM_NAME_RE) plus the two wildcards; 64 bytes, as a stream name.
 _GLOB = re.compile(r"[a-z0-9.*?-]{1,64}")
 _SID = re.compile(r"[0-9a-f]{16}")
+TXTVERS = "1"
 
 
 @dataclass(frozen=True)
@@ -138,14 +145,48 @@ class _Query:
         self.resolve = query
 
 
-class DnsPythonResolver:
-    """Optional dnspython backend; no new station runtime dependency."""
+class ForeignNegativeAnswer(RuntimeError):
+    """A negative answer (NXDOMAIN or NODATA) that does not come from the browsed zone.
 
-    def __init__(self):
+    A resolver that does not serve the zone answers NXDOMAIN under the SOA of whatever zone it does
+    know, the root for a private one. That says "I can't see this zone", not "it holds no such
+    name", so it is an error, as a timeout is. `soa_owner` is the owner seen, or None if no SOA came.
+    """
+
+    def __init__(self, name: str, kind: str, soa_owner, zone: str):
+        self.name, self.kind, self.soa_owner, self.zone = name, kind, soa_owner, zone
+        seen = "with no SOA" if soa_owner is None else f"under the SOA of {soa_owner!r}"
+        super().__init__(f"DNS {kind} {name}: negative answer {seen}, not of {zone}; this resolver may not "
+                         f"serve {zone}, so the answer does not show that there is nothing there")
+
+
+def _absolute(name) -> str:
+    name = str(name).lower()
+    return name if name.endswith(".") else name + "."
+
+
+def _within(name: str, zone: str) -> bool:
+    """Both absolute and lower-case; the root zone holds every name."""
+    return zone == "." or name == zone or name.endswith("." + zone)
+
+
+class DnsPythonResolver:
+    """Optional dnspython backend; no new station runtime dependency.
+
+    `zone` is the browsed domain. A negative answer means "none" only when its authority SOA is that
+    zone, or a zone cut below it that holds the queried name; otherwise resolve() raises
+    ForeignNegativeAnswer.
+    """
+
+    def __init__(self, zone: str):
+        zone = _absolute(zone)
+        if zone == ".":
+            raise ValueError("one explicit DNS domain is required")
         try:
             import dns.resolver
         except ImportError as exc:
             raise RuntimeError("DNS browse needs dnspython installed separately") from exc
+        self.zone = zone
         self.resolver = dns.resolver.Resolver()
 
     def resolve(self, name: str, kind: str) -> Answer:
@@ -156,8 +197,14 @@ class DnsPythonResolver:
             reply = self.resolver.resolve(name, kind, lifetime=2.0)
         except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer) as exc:
             responses = exc.responses().values() if isinstance(exc, dns.resolver.NXDOMAIN) else [exc.response()]
-            ttls = [min(int(rrset.ttl), int(soa.minimum)) for response in responses if response
-                    for rrset in response.authority if rrset.rdtype == dns.rdatatype.SOA for soa in rrset]
+            soas = [rrset for response in responses if response
+                    for rrset in response.authority if rrset.rdtype == dns.rdatatype.SOA]
+            qname = _absolute(name)
+            for rrset in soas or [None]:
+                owner = None if rrset is None else _absolute(rrset.name)
+                if owner is None or not (_within(owner, self.zone) and _within(qname, owner)):
+                    raise ForeignNegativeAnswer(name, kind, owner, self.zone) from exc
+            ttls = [min(int(rrset.ttl), int(soa.minimum)) for rrset in soas for soa in rrset]
             return Answer((), min(ttls, default=NEGATIVE_TTL))
         except dns.exception.DNSException as exc:
             raise RuntimeError(f"DNS {kind} {name}: {exc}") from exc
@@ -191,11 +238,14 @@ class Browser:
         if not isinstance(answer, Answer):
             raise ValueError("resolver must return Answer")
         records = answer.records[:MAX_RECORDS] if kind != "PTR" else answer.records[:MAX_INSTANCES + 1]
-        ttl = max(1, min(MAX_TTL, int(answer.ttl if records else min(answer.ttl, NEGATIVE_TTL))))
+        # The caps only lower a TTL. 0 stays 0 ("don't cache", RFC 1035 §3.2.1; for a negative answer the
+        # resolver gives min(SOA TTL, SOA minimum), RFC 2308 §5), and such an answer is not cached.
+        ttl = max(0, min(MAX_TTL if records else NEGATIVE_TTL, int(answer.ttl)))
         result = Answer(tuple(records), ttl)
-        if len(self.cache) >= MAX_CACHE:
-            self.cache.pop(next(iter(self.cache)))
-        self.cache[key] = (now + ttl, result)
+        if ttl > 0:
+            if len(self.cache) >= MAX_CACHE:
+                self.cache.pop(next(iter(self.cache)))
+            self.cache[key] = (now + ttl, result)
         return result
 
     def _candidates(self):
@@ -222,19 +272,23 @@ class Browser:
 
     def browse(self):
         ptr, candidates = self._candidates()
-        rows = [self._row(instance, grant, ptr) for instance, grant in candidates]
-        return {"domain": self.domain, "stations": rows, "truncated": len(ptr.records) > MAX_INSTANCES,
-                "authority": AUTHORITY}
+        stations, enrolled = [], []
+        for instance, grant in candidates:
+            registered, entry = self._entry(instance, grant, ptr)
+            (stations if registered else enrolled).append(entry)
+        return {"domain": self.domain, "stations": stations, "enrolled": enrolled,
+                "truncated": len(ptr.records) > MAX_INSTANCES, "authority": AUTHORITY}
 
     def find(self, predicates):
         """The browse rows whose grant satisfies every predicate, each with what it matched on.
 
         Predicates are evaluated on the manifest grant only, before SRV or TXT is asked for, so DNS
-        never makes a station match. A matching station whose TXT is malformed is refused, not a hit.
+        never makes a station match. A matching station that is not registered (a PTR alone, partial or
+        invalid records) is listed under "enrolled", never as a hit.
         """
         where = parse_where(predicates)
         ptr, candidates = self._candidates()
-        hits, refused = [], []
+        hits, enrolled = [], []
         for instance, grant in candidates:
             matched = []
             for w in where:
@@ -244,21 +298,29 @@ class Browser:
                 matched.append({"key": w.key, "pattern": w.pattern, "values": values[:MAX_PUBLIC_STREAMS],
                                 "values_truncated": len(values) > MAX_PUBLIC_STREAMS})
             else:
-                row = self._row(instance, grant, ptr)
-                if "txt-invalid" in row["mismatches"]:
-                    refused.append({"station": row["station"], "key_id": row["key_id"], "reason": "txt-invalid"})
-                else:
-                    hits.append({**row, "matched_on": matched})
+                registered, entry = self._entry(instance, grant, ptr)
+                (hits if registered else enrolled).append({**entry, "matched_on": matched})
         return {"domain": self.domain, "where": [{"key": w.key, "pattern": w.pattern} for w in where],
-                "stations": hits, "refused": refused, "truncated": len(ptr.records) > MAX_INSTANCES,
+                "stations": hits, "enrolled": enrolled, "truncated": len(ptr.records) > MAX_INSTANCES,
                 "authority": AUTHORITY}
 
-    def _row(self, instance, grant, ptr):
+    def _entry(self, instance, grant, ptr):
+        """(registered, entry) for one enrolled candidate.
+
+        Registered means an SRV with at least one in-zone locator, and exactly one TXT RR, which by
+        itself is well-formed with `txtvers=1`, a `sid` equal to the grant's key id, no disagreeing `k`,
+        and a `streams` key; keys are never merged across TXT RRs (`txt-ambiguous` otherwise). The
+        entry is then the station row, with its locators. Otherwise the entry has `reasons` in their
+        place, and no locator is given: an enrolled name is not a place to listen. Mismatches are
+        reported either way (§13.4); a `streams` disagreement alone is only that, since the manifest,
+        not the TXT, names the catalog.
+        """
         srv = self._query(instance, "SRV")
         txt = self._query(instance, "TXT")
-        hints = {}
-        # A repeated key has no usable value, even if it appears again later.
-        duplicate_keys = set()
+        # Each TXT RR is its own record, parsed alone: keys are never merged across RRs, so partial
+        # RRs cannot add up to a registration (#217). Within an RR, a repeated key has no usable value,
+        # even if it appears again later.
+        records = []
         txt_invalid = False
         for strings in txt.records:
             if (not isinstance(strings, tuple) or len(strings) > MAX_TXT_STRINGS
@@ -266,6 +328,7 @@ class Browser:
                     or any(not isinstance(item, str) or "\ufffd" in item for item in strings)):
                 txt_invalid = True
                 continue
+            hints, duplicate_keys = {}, set()
             for item in strings:
                 if "=" in item:
                     k, v = item.split("=", 1)
@@ -276,15 +339,13 @@ class Browser:
                         txt_invalid = True
                     else:
                         hints[k] = v
+            records.append(hints)
         mismatches = []
         if txt_invalid:
             mismatches.append("txt-invalid")
-        if "sid" in hints and hints["sid"].lower() != grant.key_id.hex():
-            mismatches.append("sid")
-        if "k" in hints and hints["k"] != _key_hint(grant):
-            mismatches.append("k")
-        if "streams" in hints and set(hints["streams"].split(",")) != set(grant.public_streams):
-            mismatches.append("streams")
+        disagree = [self._disagreements(hints, grant) for hints in records]
+        for found in disagree:   # every RR's disagreements are alerts (§13.4), registered or not
+            mismatches += found
         endpoints = []
         for priority, weight, port, target in srv.records:
             target = str(target).lower().rstrip(".") + "."
@@ -292,9 +353,48 @@ class Browser:
                 mismatches.append("srv-target")
                 continue
             endpoints.append({"target": target, "port": port, "priority": priority, "weight": weight})
-        return {"station": grant.name, "key_id": grant.key_id.hex(),
-                "public_streams": list(grant.public_streams[:MAX_PUBLIC_STREAMS]),
-                "public_streams_truncated": len(grant.public_streams) > MAX_PUBLIC_STREAMS,
-                "locators": endpoints,
-                "mismatches": sorted(set(mismatches)),
-                "ttl": min(ptr.ttl, srv.ttl, txt.ttl)}
+        reasons = []
+        if not srv.records:
+            reasons.append("srv-absent")
+        elif not endpoints:
+            reasons.append("no-locator")
+        if not txt.records:
+            reasons.append("txt-absent")
+        elif txt_invalid or len(txt.records) > 1:
+            # More than one TXT RR is never registered, whatever each holds (RFC 6763 §6.8 lets a
+            # service type allow several, and §13.2 does not). The keys of such a TXT are not judged.
+            if txt_invalid:
+                reasons.append("txt-invalid")
+            if len(txt.records) > 1:
+                reasons.append("txt-ambiguous")
+        else:
+            hints = records[0]
+            if hints.get("txtvers") != TXTVERS:
+                reasons.append("txtvers")
+            if "sid" not in hints:
+                reasons.append("sid-absent")
+            reasons += [key for key in ("sid", "k") if key in disagree[0]]
+            if "streams" not in hints:
+                reasons.append("streams-absent")
+        entry = {"station": grant.name, "key_id": grant.key_id.hex(),
+                 "public_streams": list(grant.public_streams[:MAX_PUBLIC_STREAMS]),
+                 "public_streams_truncated": len(grant.public_streams) > MAX_PUBLIC_STREAMS}
+        if reasons:
+            entry["reasons"] = sorted(reasons)
+        else:
+            entry["locators"] = endpoints
+        entry["mismatches"] = sorted(set(mismatches))
+        entry["ttl"] = min(ptr.ttl, srv.ttl, txt.ttl)
+        return not reasons, entry
+
+    @staticmethod
+    def _disagreements(hints, grant) -> list:
+        """The cross-checked keys of one TXT RR that disagree with the manifest grant."""
+        found = []
+        if "sid" in hints and hints["sid"].lower() != grant.key_id.hex():
+            found.append("sid")
+        if "k" in hints and hints["k"] != _key_hint(grant):
+            found.append("k")
+        if "streams" in hints and set(hints["streams"].split(",")) != set(grant.public_streams):
+            found.append("streams")
+        return found
