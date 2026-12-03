@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -376,7 +377,7 @@ class FindCliTests(unittest.TestCase):
 
     def run_cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(dns_browse, 'DnsPythonResolver', lambda: FakeResolver(self.answers)), \
+        with mock.patch.object(dns_browse, 'DnsPythonResolver', lambda *_: FakeResolver(self.answers)), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = main(['dns-find', '--domain', 'example.org', '--manifest', str(self.fleet), *argv])
         return code, out.getvalue(), err.getvalue()
@@ -402,6 +403,231 @@ class FindCliTests(unittest.TestCase):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(err):
             main(['dns-find', '--domain', 'example.org', '--manifest', str(self.fleet)])
         self.assertIn('required: --where', err.getvalue())
+
+
+SOA_RDATA = 'ns.example.org. hostmaster.example.org. 2026120201 3600 600 86400 30'
+
+
+def fake_dnspython(outcome):
+    """Stand-ins for the dnspython names DnsPythonResolver uses, so its answer handling runs with no
+    dnspython and no network. `outcome(name, kind)` returns a reply or raises one of the exceptions."""
+    exception = types.ModuleType('dns.exception')
+    resolver = types.ModuleType('dns.resolver')
+    rdatatype = types.ModuleType('dns.rdatatype')
+    rdatatype.SOA = 6
+
+    class DNSException(Exception):
+        pass
+
+    class Timeout(DNSException):
+        pass
+
+    class NoNameservers(DNSException):   # what dnspython raises when every server says SERVFAIL
+        pass
+
+    class NXDOMAIN(DNSException):
+        def __init__(self, response):
+            super().__init__('NXDOMAIN')
+            self._responses = {'qname': response}
+
+        def responses(self):
+            return self._responses
+
+    class NoAnswer(DNSException):
+        def __init__(self, response):
+            super().__init__('NoAnswer')
+            self._response = response
+
+        def response(self):
+            return self._response
+
+    class Resolver:
+        def resolve(self, name, kind, lifetime):
+            return outcome(name, kind)
+
+    exception.DNSException, exception.Timeout = DNSException, Timeout
+    resolver.NXDOMAIN, resolver.NoAnswer, resolver.NoNameservers, resolver.Resolver = (
+        NXDOMAIN, NoAnswer, NoNameservers, Resolver)
+    package = types.ModuleType('dns')
+    package.exception, package.resolver, package.rdatatype = exception, resolver, rdatatype
+    return {'dns': package, 'dns.exception': exception, 'dns.resolver': resolver, 'dns.rdatatype': rdatatype}
+
+
+class FakeRRset(list):
+    def __init__(self, name, rdtype, ttl, rdatas):
+        super().__init__(rdatas)
+        self.name, self.rdtype, self.ttl = name, rdtype, ttl
+
+
+def soa_response(owner, ttl=300, minimum=30):
+    """A negative reply whose authority section holds one SOA, owned by `owner`."""
+    return types.SimpleNamespace(authority=[FakeRRset(owner, 6, ttl, [types.SimpleNamespace(minimum=minimum)])])
+
+
+class Reply(list):
+    """A positive dnspython answer: its rdatas, and the rrset TTL."""
+
+    def __init__(self, ttl, rdatas):
+        super().__init__(rdatas)
+        self.rrset = types.SimpleNamespace(ttl=ttl)
+
+
+class NegativeAnswerTests(unittest.TestCase):
+    """#217: a negative answer says "no stations" only under the browsed zone's own SOA.
+
+    Through a resolver that does not serve the zone, the PTR comes back NXDOMAIN under the root's SOA:
+    that is "I don't know this zone", an error. At the zone's own servers it comes back under the
+    zone's SOA, and only that means there are none.
+    """
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.fleet = Path(tmp.name) / 'fleet.json'
+        self.cael = StationEntry('cael', PUB, frozenset(), streams=('ops.alarm',), public_streams=('ops.alarm',))
+        self.fleet.write_text(json.dumps(Manifest([self.cael]).to_json()))
+        self.outcomes = {}
+
+    def outcome(self, name, kind):
+        found = self.outcomes[(name, kind)]
+        if isinstance(found, BaseException):
+            raise found
+        return found
+
+    def negative(self, dns, form, owner):
+        """`form` is 'nxdomain' or 'nodata'; `owner` the authority SOA's owner, or None for no SOA."""
+        response = soa_response(owner) if owner is not None else types.SimpleNamespace(authority=[])
+        return dns['dns.resolver'].NXDOMAIN(response) if form == 'nxdomain' else dns['dns.resolver'].NoAnswer(response)
+
+    def run_cli(self, command, dns):
+        out, err = io.StringIO(), io.StringIO()
+        argv = [command, '--domain', 'example.org', '--manifest', str(self.fleet)]
+        if command == 'dns-find':
+            argv += ['--where', 'streams=ops.*']
+        with mock.patch.dict(sys.modules, dns), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_negative_under_a_foreign_soa_is_an_error(self):
+        dns = fake_dnspython(self.outcome)
+        for command in ('dns-find', 'dns-browse'):
+            for form in ('nxdomain', 'nodata'):
+                for owner in ('.', 'org.', 'evilnet.org.', 'other.example.org.'):
+                    with self.subTest(command=command, form=form, owner=owner):
+                        self.outcomes[(SERVICE, 'PTR')] = self.negative(dns, form, owner)
+                        code, out, err = self.run_cli(command, dns)
+                        self.assertEqual((code, out), (1, ''), err)
+                        self.assertIn(f'{command}: DNS PTR {SERVICE}: negative answer under the SOA of {owner!r}', err)
+
+    def test_negative_with_no_soa_is_an_error(self):
+        dns = fake_dnspython(self.outcome)
+        for form in ('nxdomain', 'nodata'):
+            with self.subTest(form=form):
+                self.outcomes[(SERVICE, 'PTR')] = self.negative(dns, form, None)
+                code, out, err = self.run_cli('dns-find', dns)
+                self.assertEqual((code, out), (1, ''), err)
+                self.assertIn(f'dns-find: DNS PTR {SERVICE}: negative answer with no SOA', err)
+
+    def test_resolver_raises_a_named_error_carrying_the_soa_owner(self):
+        dns = fake_dnspython(self.outcome)
+        self.outcomes[(SERVICE, 'PTR')] = self.negative(dns, 'nxdomain', '.')
+        with mock.patch.dict(sys.modules, dns):
+            resolver = dns_browse.DnsPythonResolver('Example.ORG.')
+            with self.assertRaises(dns_browse.ForeignNegativeAnswer) as caught:
+                dns_browse.find('example.org', ['streams=*'], manifest=Manifest([self.cael]), query=resolver.resolve)
+        self.assertIsInstance(caught.exception, RuntimeError)   # callers that catch RuntimeError still stop
+        self.assertEqual((caught.exception.name, caught.exception.kind, caught.exception.soa_owner,
+                          caught.exception.zone), (SERVICE, 'PTR', '.', 'example.org.'))
+
+    def test_control_negative_under_the_zones_own_soa_is_no_stations(self):
+        dns = fake_dnspython(self.outcome)
+        # The zone itself, any case, or a zone cut below it that holds the queried name.
+        for form in ('nxdomain', 'nodata'):
+            for owner in ('example.org.', 'Example.ORG.', '_udp.example.org.', '_canticle._udp.example.org.'):
+                with self.subTest(form=form, owner=owner):
+                    self.outcomes[(SERVICE, 'PTR')] = self.negative(dns, form, owner)
+                    code, out, err = self.run_cli('dns-find', dns)
+                    self.assertEqual((code, err), (0, ''))
+                    self.assertEqual((json.loads(out)['stations'], json.loads(out)['truncated']), ([], False))
+
+    def test_control_negative_ttl_still_comes_from_the_soa(self):
+        dns = fake_dnspython(self.outcome)
+        self.outcomes[(SERVICE, 'PTR')] = dns['dns.resolver'].NXDOMAIN(soa_response('example.org.', ttl=300, minimum=17))
+        with mock.patch.dict(sys.modules, dns):
+            self.assertEqual(dns_browse.DnsPythonResolver('example.org').resolve(SERVICE, 'PTR'), Answer((), 17))
+
+    def test_control_positive_answer_is_unchanged(self):
+        dns = fake_dnspython(self.outcome)
+        sid = self.cael.key_id.hex()
+        self.outcomes = {
+            (SERVICE, 'PTR'): Reply(300, [types.SimpleNamespace(target=INSTANCE)]),
+            (INSTANCE, 'SRV'): Reply(120, [types.SimpleNamespace(priority=0, weight=0, port=47113,
+                                                                  target='cael.example.org.')]),
+            (INSTANCE, 'TXT'): Reply(120, [types.SimpleNamespace(strings=(b'txtvers=1', f'sid={sid}'.encode(),
+                                                                         b'streams=ops.alarm'))]),
+        }
+        code, out, err = self.run_cli('dns-find', dns)
+        self.assertEqual((code, err), (0, ''))
+        row = json.loads(out)['stations'][0]
+        self.assertEqual((row['station'], row['locators'], row['mismatches'], row['ttl']),
+                         ('cael', [{'target': 'cael.example.org.', 'port': 47113, 'priority': 0, 'weight': 0}], [], 120))
+        # A station whose SRV and TXT are absent under the zone's own SOA is still listed, with no locator.
+        self.outcomes[(INSTANCE, 'SRV')] = self.negative(dns, 'nodata', 'example.org.')
+        self.outcomes[(INSTANCE, 'TXT')] = self.negative(dns, 'nxdomain', 'example.org.')
+        code, out, err = self.run_cli('dns-find', dns)
+        self.assertEqual((code, err), (0, ''))
+        self.assertEqual([(r['station'], r['locators']) for r in json.loads(out)['stations']], [('cael', [])])
+
+    def test_control_timeout_and_servfail_are_errors(self):
+        dns = fake_dnspython(self.outcome)
+        for failure in (dns['dns.exception'].Timeout('timed out'), dns['dns.resolver'].NoNameservers('SERVFAIL')):
+            with self.subTest(failure=type(failure).__name__):
+                self.outcomes[(SERVICE, 'PTR')] = failure
+                code, out, err = self.run_cli('dns-find', dns)
+                self.assertEqual((code, out), (1, ''))
+                self.assertIn(f'dns-find: DNS PTR {SERVICE}: ', err)
+                self.assertNotIn('negative answer', err)
+
+
+try:
+    import dns.message as _dns_message  # noqa: F401  (optional; CI installs no dnspython)
+    HAVE_DNSPYTHON = True
+except ImportError:
+    HAVE_DNSPYTHON = False
+
+
+@unittest.skipUnless(HAVE_DNSPYTHON, 'dnspython is not installed; NegativeAnswerTests cover the logic without it')
+class RealDnspythonShapeTests(unittest.TestCase):
+    """The same rule against real dnspython exceptions and messages (no network), so the stand-ins above
+    can't drift from the library's shape unnoticed."""
+
+    def negative(self, owner, rcode):
+        import dns.message
+        import dns.name
+        import dns.rcode
+        import dns.resolver
+        import dns.rrset
+        query = dns.message.make_query(SERVICE, 'PTR')
+        response = dns.message.make_response(query)
+        response.set_rcode(getattr(dns.rcode, rcode))
+        response.authority.append(dns.rrset.from_text(owner, 300, 'IN', 'SOA', SOA_RDATA))
+        qname = dns.name.from_text(SERVICE)
+        if rcode == 'NXDOMAIN':
+            return dns.resolver.NXDOMAIN(qnames=[qname], responses={qname: response})
+        return dns.resolver.NoAnswer(response=response)
+
+    def resolve(self, failure):
+        resolver = dns_browse.DnsPythonResolver('example.org')
+        resolver.resolver.resolve = mock.Mock(side_effect=failure)
+        return resolver.resolve(SERVICE, 'PTR')
+
+    def test_foreign_soa_raises_and_own_soa_is_empty(self):
+        for rcode in ('NXDOMAIN', 'NOERROR'):
+            with self.subTest(rcode=rcode):
+                with self.assertRaises(dns_browse.ForeignNegativeAnswer) as caught:
+                    self.resolve(self.negative('.', rcode))
+                self.assertEqual(caught.exception.soa_owner, '.')
+                self.assertEqual(self.resolve(self.negative('example.org.', rcode)), Answer((), 30))
 
 
 if __name__ == '__main__':

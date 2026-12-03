@@ -1,7 +1,9 @@
 """Bounded, read-only DNS-SD locator browse (§13); never an authority or liveness source.
 
-The resolver boundary returns (records, TTL). Empty answers use the resolver's negative
-TTL (SOA minimum when available). No discovered address is opened or joined here.
+The resolver boundary returns (records, TTL). An empty answer counts only when it comes under the
+browsed zone's own SOA, and then uses its negative TTL (the SOA minimum); a negative answer under any
+other SOA, or none, is an error (ForeignNegativeAnswer), never "no stations". No discovered address
+is opened or joined here.
 find() is the browse filtered by predicates on the TXT keys the browse cross-checks.
 """
 from __future__ import annotations
@@ -138,14 +140,48 @@ class _Query:
         self.resolve = query
 
 
-class DnsPythonResolver:
-    """Optional dnspython backend; no new station runtime dependency."""
+class ForeignNegativeAnswer(RuntimeError):
+    """A negative answer (NXDOMAIN or NODATA) that does not come from the browsed zone.
 
-    def __init__(self):
+    A resolver that does not serve the zone answers NXDOMAIN under the SOA of whatever zone it does
+    know, the root for a private one. That says "I can't see this zone", not "it holds no such
+    name", so it is an error, as a timeout is. `soa_owner` is the owner seen, or None if no SOA came.
+    """
+
+    def __init__(self, name: str, kind: str, soa_owner, zone: str):
+        self.name, self.kind, self.soa_owner, self.zone = name, kind, soa_owner, zone
+        seen = "with no SOA" if soa_owner is None else f"under the SOA of {soa_owner!r}"
+        super().__init__(f"DNS {kind} {name}: negative answer {seen}, not of {zone}; this resolver may not "
+                         f"serve {zone}, so the answer does not show that there is nothing there")
+
+
+def _absolute(name) -> str:
+    name = str(name).lower()
+    return name if name.endswith(".") else name + "."
+
+
+def _within(name: str, zone: str) -> bool:
+    """Both absolute and lower-case; the root zone holds every name."""
+    return zone == "." or name == zone or name.endswith("." + zone)
+
+
+class DnsPythonResolver:
+    """Optional dnspython backend; no new station runtime dependency.
+
+    `zone` is the browsed domain. A negative answer means "none" only when its authority SOA is that
+    zone, or a zone cut below it that holds the queried name; otherwise resolve() raises
+    ForeignNegativeAnswer.
+    """
+
+    def __init__(self, zone: str):
+        zone = _absolute(zone)
+        if zone == ".":
+            raise ValueError("one explicit DNS domain is required")
         try:
             import dns.resolver
         except ImportError as exc:
             raise RuntimeError("DNS browse needs dnspython installed separately") from exc
+        self.zone = zone
         self.resolver = dns.resolver.Resolver()
 
     def resolve(self, name: str, kind: str) -> Answer:
@@ -156,8 +192,14 @@ class DnsPythonResolver:
             reply = self.resolver.resolve(name, kind, lifetime=2.0)
         except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer) as exc:
             responses = exc.responses().values() if isinstance(exc, dns.resolver.NXDOMAIN) else [exc.response()]
-            ttls = [min(int(rrset.ttl), int(soa.minimum)) for response in responses if response
-                    for rrset in response.authority if rrset.rdtype == dns.rdatatype.SOA for soa in rrset]
+            soas = [rrset for response in responses if response
+                    for rrset in response.authority if rrset.rdtype == dns.rdatatype.SOA]
+            qname = _absolute(name)
+            for rrset in soas or [None]:
+                owner = None if rrset is None else _absolute(rrset.name)
+                if owner is None or not (_within(owner, self.zone) and _within(qname, owner)):
+                    raise ForeignNegativeAnswer(name, kind, owner, self.zone) from exc
+            ttls = [min(int(rrset.ttl), int(soa.minimum)) for rrset in soas for soa in rrset]
             return Answer((), min(ttls, default=NEGATIVE_TTL))
         except dns.exception.DNSException as exc:
             raise RuntimeError(f"DNS {kind} {name}: {exc}") from exc

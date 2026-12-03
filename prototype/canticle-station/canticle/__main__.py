@@ -767,7 +767,7 @@ def _dns_manifest(path) -> Manifest:
 def cmd_dns_browse(a) -> int:
     from .dns_browse import Browser, DnsPythonResolver
     try:
-        result = Browser(DnsPythonResolver(), _dns_manifest(a.manifest), a.domain).browse()
+        result = Browser(DnsPythonResolver(a.domain), _dns_manifest(a.manifest), a.domain).browse()
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"dns-browse: {exc}", file=sys.stderr)
         return 1
@@ -780,7 +780,8 @@ def cmd_dns_find(a) -> int:
     try:
         where = dns_browse.parse_where(a.where)  # a bad predicate is refused before dnspython is needed
         manifest = _dns_manifest(a.manifest)
-        result = dns_browse.find(a.domain, where, manifest=manifest, query=dns_browse.DnsPythonResolver().resolve)
+        result = dns_browse.find(a.domain, where, manifest=manifest,
+                                 query=dns_browse.DnsPythonResolver(a.domain).resolve)
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"dns-find: {exc}", file=sys.stderr)
         return 1
