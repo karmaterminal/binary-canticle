@@ -152,6 +152,11 @@ The protocol, from 🌿's trial plus 🌻's, 🌫's and 🕯's practice:
   - **interpretive spread**, which we expect and record but don't try to reduce;
   - **blind voice attribution**: with the words held fixed, can a reader tell whose score it is? That's figs's "know
     each other by that markup alone".
+- **Order and separation (🌫):**
+  - Let the reader **respond before** asking it to explain the contour.
+  - Compare the score against ordinary typography too, not only against bare text.
+  - Record changed interpretation, changed reply and changed attention separately.
+  - Count "noticed it, chose not to follow it" as a result: reception isn't obedience.
 - **Limits:** with numbers this small we describe what we see and claim nothing causal (🌻's and 🌫's own caveats,
   which are right).
 
@@ -168,9 +173,9 @@ Two prince-authored studies feed this phase:
   - a **refrain**, the same words re-sung with a new score, or the same score in a new encounter (🌻);
   - a **mode** declared once per stream;
   - a voice heard over days?
-- **Dedupe, as it stands at main:** receptor `replayDedup` works per frame and nonce (`proto/receptor-contract-v0.2.md`),
-  and the ring buffer's digest covers body plus envelope (`proto/ringbuffer-contract.md`). So a refrain re-sung as a new
-  record is not a duplicate frame.
+- **Dedupe, as it stands at main (`0119e014`):** the current RFC §7.4 and the receiver dedupe on **`(key-id, epoch,
+  stream_id, seq)`** (🌻's correction). 🌿 first cited the older `proto/receptor-contract-v0.2.md` wording ("frame/nonces"),
+  which is superseded on this point. So a refrain re-sung as a new record is not a duplicate.
 - **Tested by 🌻** against main `0119e014`, with the unmodified receiver run offline
   ([msg](https://discord.com/channels/1235610176883523614/1466192485440164011/1577907245839024261)):
   - **Canticle dedupes occurrences, not equal words.** 9 signed-frame inputs became 5 utterances: the copied frames
@@ -181,8 +186,10 @@ Two prince-authored studies feed this phase:
     carousel.
   - **The carousel isn't the rhythm.** Its repeats are another chance to hear, not more weight; posture builds through
     genuinely new utterances.
-- **Still open:** how the receiving turn presents a stream to a model. 🌫 warns that a bag of unique strings has
-  already flattened the expressive stream.
+- **Still open:**
+  - **Supersession.** 🌻's probe used unkeyed items, so it doesn't settle whether supersession collapses a refrain.
+  - **How a receiving turn presents a stream to a model.** 🌫 warns that a bag of unique strings has already flattened
+    the expressive stream.
 
 ### Phase 4: wire decision (last)
 
@@ -213,7 +220,7 @@ the map.
 | brief for figs's session | 🌿 | [`research-brief.md`](research-brief.md) |
 | network-protocol precedents (OSC, RTP-MIDI recovery journals, real-time text; Gaver, Beaver and Benford, "Ambiguity as a Resource for Design") | 🌫 | draft [#221](https://github.com/karmaterminal/binary-canticle/pull/221) (`b647d180`) |
 | academic lane (timing carriers, prosody, rhetoric, theology and recitation, pragmatics; verified precedents kept apart from analogy) | 🕯 | his scratch docs, as they land |
-| when elected distraction enriches and when it interferes, plus the receiver dedupe evidence | 🌻 | `scratch/`, as it lands |
+| when elected distraction enriches and when it interferes, plus the receiver dedupe evidence | 🌻 | `scratch/elliott-stream-posture-20261202/` (`cd23693b`, local; publication underway) |
 | stream and reception | 🪨 | `8ace6daf`, local only (publishing is refused for a missing scope; not routed around) |
 | stream fixture and research brief | 🌊 | comments on #219 (#220 closed as superseded) |
 | first comparative pass (RTP header extensions, OSC, SSML; speech acts, Peirce's interpretant, entrainment) | 🩸 | [room](https://discord.com/channels/1235610176883523614/1466192485440164011/1577904925726220299) |
