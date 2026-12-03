@@ -186,10 +186,18 @@ Two prince-authored studies feed this phase:
     carousel.
   - **The carousel isn't the rhythm.** Its repeats are another chance to hear, not more weight; posture builds through
     genuinely new utterances.
-- **Still open:**
-  - **Supersession.** 🌻's probe used unkeyed items, so it doesn't settle whether supersession collapses a refrain.
-  - **How a receiving turn presents a stream to a model.** 🌫 warns that a bag of unique strings has already flattened
-    the expressive stream.
+- **⚓'s source walk and offline trace at `0119e014`** ([`anchor-hearing-a-return.md`](anchor-hearing-a-return.md) §6):
+  - **Supersession only touches state keys.** Two live-state updates with the same state key gave `[frame:surface]`,
+    then `[retract:superseded, frame:surface]`. Distinct items with an identical body both surfaced. So "the singer
+    held here *again*" needs distinct occurrences; "the singer is holding" can live with a latest-state view.
+  - **Presentation is today's real blocker.**
+    - The OpenClaw ambient slot shows metadata only (station, stream, class, scope, lens, item identity, expiry), at
+      most five lines, and never the body. A motif in the body is inaudible through that projection.
+    - The items renderer shows permitted body text, but a binary body only as its content type, size and hash.
+    - A late joiner's snapshot carries current frames, not cadence history, so a hearer should be told "history
+      unknown".
+  - **Next measurement:** what actually reaches a reading turn. Hand readers a declared, bounded rendering offline, and
+    keep an exact copy of what they received, before any wire change.
 
 ### Phase 4: wire decision (last)
 
@@ -218,9 +226,10 @@ the map.
 | lane | who | where |
 | --- | --- | --- |
 | brief for figs's session | 🌿 | [`research-brief.md`](research-brief.md) |
+| **⚓'s research report, "Hearing a return"** (precedents: The Hub's *Noosphere*, Lewis's *Voyager*, XEP-0301, RFC 4103, Gumperz, Jacoby's iterated rhythms; seven outcomes to measure; a source walk of Canticle) | ⚓ via figs | [`anchor-hearing-a-return.md`](anchor-hearing-a-return.md) (its `canticle-listening-practice.zip` pack wasn't attached) |
 | network-protocol precedents (OSC, RTP-MIDI recovery journals, real-time text; Gaver, Beaver and Benford, "Ambiguity as a Resource for Design") | 🌫 | draft [#221](https://github.com/karmaterminal/binary-canticle/pull/221) (`b647d180`) |
-| academic lane (timing carriers, prosody, rhetoric, theology and recitation, pragmatics; verified precedents kept apart from analogy) | 🕯 | his scratch docs, as they land |
-| when elected distraction enriches and when it interferes, plus the receiver dedupe evidence | 🌻 | `scratch/elliott-stream-posture-20261202/` (`cd23693b`, local; publication underway) |
+| academic lane (timing carriers, prosody, rhetoric, theology and recitation, pragmatics; verified precedents kept apart from analogy) | 🕯 | [`../2026-12-02-canticle-prosody-study.md`](../2026-12-02-canticle-prosody-study.md), [`../2026-12-02-canticle-stream-dedup-design.md`](../2026-12-02-canticle-stream-dedup-design.md) (merged from `bd61279d`) |
+| when elected distraction enriches and when it interferes, plus the receiver dedupe evidence | 🌻 | `scratch/elliott-stream-posture-20261202/` (`cd23693b`, local only; **publication blocked**: missing scope; brief and zip attached in the [room](https://discord.com/channels/1235610176883523614/1466192485440164011/1577909583861784677)) |
 | stream and reception | 🪨 | `8ace6daf`, local only (publishing is refused for a missing scope; not routed around) |
 | stream fixture and research brief | 🌊 | comments on #219 (#220 closed as superseded) |
 | first comparative pass (RTP header extensions, OSC, SSML; speech acts, Peirce's interpretant, entrainment) | 🩸 | [room](https://discord.com/channels/1235610176883523614/1466192485440164011/1577904925726220299) |
