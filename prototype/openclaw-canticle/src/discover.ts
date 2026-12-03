@@ -209,9 +209,9 @@ export class Discoverer {
       // The cap counts both lists, so it still bounds the SRV and TXT queries at 2 × MAX_RESULTS.
       if (stations.length + enrolled.length >= MAX_RESULTS) { outputTruncated = true; break; }
       const [srv, txt] = await Promise.all([this.query(instance, "SRV", zone, ptr.ttl), this.query(instance, "TXT", zone, ptr.ttl)]);
-      // Each TXT RR is read by itself: two partial RRs are never merged into one registration (🪨 on #224).
+      // Each TXT RR is its own record, read alone: keys are never merged across RRs, so partial RRs cannot add
+      // up to a registration. The same rule as dns_browse.py (#223).
       const reads = txt.records.map(readTxt);
-      const shapes = new Set(reads.map((t) => JSON.stringify([t.invalid, [...t.hints].sort(([a], [b]) => a < b ? -1 : 1)])));
       const key = Buffer.from(grant.publicKey, "base64");
       const keyId = createHash("sha256").update(key).digest("hex").slice(0, 16);
       const disagreements = ({ invalid, hints }: TxtRead) => [
@@ -239,9 +239,12 @@ export class Discoverer {
       // An absence no SOA vouches for: not a locator, and not shown absent either.
       if (srv.unverified || txt.unverified) reasons.push("unverified-negative");
       if (!txt.records.length) reasons.push("txt-absent");
-      else if (shapes.size > 1) reasons.push("txt-ambiguous"); // RRs that disagree: none of them is the record.
-      else if (reads[0]!.invalid) reasons.push("txt-invalid"); // The other keys of an invalid TXT are not judged.
-      else {
+      else if (reads.length > 1 || reads.some((t) => t.invalid)) {
+        // More than one TXT RR is never registered, whatever each holds (RFC 6763 §6.8 lets a service type allow
+        // several; §13.2 does not). The keys of such a TXT, or of an invalid one, are not judged.
+        if (reads.some((t) => t.invalid)) reasons.push("txt-invalid");
+        if (reads.length > 1) reasons.push("txt-ambiguous");
+      } else {
         const { hints } = reads[0]!;
         const off = disagreements(reads[0]!);
         if (hints.get("txtvers") !== TXTVERS) reasons.push("txtvers");

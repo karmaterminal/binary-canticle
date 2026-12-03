@@ -547,8 +547,9 @@ CANTICLE_INTEROP=require node --test 'test/*.test.ts'   # fail, rather than skip
   section returns `{negative, soa}` from its `DnsReader`, and turns `unverified-negative` into a verified
   `srv-absent`/`txt-absent`; a `node:dgram` reader that parses it is the follow-up. Until then an empty fleet
   zone reads as an error on this path, never as "0 stations": that is fail-closed, not an outage.
-- Each TXT RR is judged by itself. A station registers only when one TXT RR is valid on its own; two partial
-  RRs are never merged into a registration, and RRs that disagree make it `txt-ambiguous` (enrolled).
+- Each TXT RR is read by itself, as in the station's `dns_browse.py`. A station registers only with exactly
+  one TXT RR, valid on its own; keys are never merged across RRs, and more than one TXT RR, whatever each
+  holds, is `txt-ambiguous` (enrolled). A key repeated within one RR is `txt-invalid`.
 - Cache TTLs only ever come down from what the answer says: a record's TTL (capped at 300 s), a negative
   answer's min(SOA TTL, SOA minimum) (RFC 2308, capped at 60 s), and a TTL of 0 is not cached at all. An answer
   with no TTL (node:dns rows carry none) is cached 60 s. An `unverified-negative` has no TTL of its own: it is

@@ -100,7 +100,8 @@ test("TXT RRs that disagree, each with a repeated key or a wrong key, are ambigu
     { type: "TXT", entries: ["sid=0000000000000000", `k=ed25519:${key}`, "streams=hymn", `sid=${keyId}`] },
   ] }));
   assert.deepEqual(result.stations, []);
-  assert.deepEqual(result.enrolled[0]?.reasons, ["txt-ambiguous"]);
+  // As dns_browse.py (#223): an invalid RR and several RRs are each a reason.
+  assert.deepEqual(result.enrolled[0]?.reasons, ["txt-ambiguous", "txt-invalid"]);
   assert.deepEqual(result.enrolled[0]?.mismatches, ["k", "streams", "txt-invalid"]);
 });
 
@@ -460,8 +461,8 @@ test("a station-level negative under a verified foreign SOA still fails the call
   assert.match(r.content[0]!.text, /browse_failed: DNS TXT cael\._canticle\._udp\.example\.org\.: negative answer under the SOA of \./);
 });
 
-// 🪨 on #224: TXT RR boundaries are kept. Registered needs one TXT RR valid by itself; two partial RRs are
-// never merged into a registration, and RRs that disagree are `txt-ambiguous`.
+// The rule of dns_browse.py at #223's f41b8673: registered needs exactly one TXT RR, valid by itself. Keys are
+// never merged across RRs, and more than one TXT RR is never registered, whatever each holds: `txt-ambiguous`.
 
 test("two partial TXT RRs that would be valid merged are not a registration", async () => {
   const result = await browse(zone({ srv: SRV, txt: [
@@ -480,11 +481,23 @@ test("a valid TXT RR beside another that disagrees is ambiguous, not registered"
   assert.deepEqual(result.enrolled[0]?.mismatches, ["streams"]);
 });
 
-test("TXT RRs that agree key for key are one record, not a repeated key", async () => {
+test("a valid TXT RR beside a junk RR is ambiguous, not registered", async () => {
+  const result = await browse(zone({ srv: SRV, txt: [...txtRecord(), { type: "TXT", ttl: 120, entries: ["v=spf1 -all"] }] }));
+  assert.deepEqual(result.stations, []);
+  assert.deepEqual(result.enrolled[0]?.reasons, ["txt-ambiguous"]);
+  assert.deepEqual(result.enrolled[0]?.mismatches, []);
+});
+
+test("several TXT RRs are never registered, even when they agree key for key", async () => {
   const [one] = txtRecord();
   const result = await browse(zone({ srv: SRV, txt: [one!, { ...one!, entries: [...one!.entries].reverse() }] }));
-  assert.deepEqual(result.stations.map((s) => s.station), ["cael"]);
-  assert.deepEqual(result.enrolled, []);
+  assert.deepEqual(result.stations, []);
+  assert.deepEqual(result.enrolled[0]?.reasons, ["txt-ambiguous"]);
+});
+
+test("exactly one valid TXT RR is registered (control)", async () => {
+  const result = await browse(zone({ srv: SRV, txt: txtRecord() }));
+  assert.deepEqual([result.stations.map((s) => s.station), result.enrolled], [["cael"], []]);
 });
 
 // 🪨 on #224: a TTL of 0 is valid DNS and means "don't cache". A clamp may only lower a TTL, never raise it.
