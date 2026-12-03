@@ -58,13 +58,20 @@ included; TXT never adds a stream.
 
 **Enrolled is not registered (#217).** The PTR says only that the zone **enrolled** a station.
 A station is **registered**, and listed under `stations` with its `locators`, only when its SRV
-gives at least one in-zone locator and its TXT is a well-formed §13.2 record for the manifest's
-key: `txtvers=1`, a `sid` equal to the grant's key id, no `k` that disagrees, and a `streams` key.
+gives at least one in-zone locator and it has **exactly one TXT RR**, which by itself is a
+well-formed §13.2 record for the manifest's key: `txtvers=1`, a `sid` equal to the grant's key id,
+no `k` that disagrees, and a `streams` key. Each TXT RR is parsed alone, and keys are never merged
+across RRs, so partial RRs can't add up to a registration. More than one TXT RR is never
+registered, whatever each one holds, a valid RR beside a junk one included: §13.2 allows one record
+per instance (RFC 6763 §6.8 lets a service type allow several, and this one doesn't). Such a station
+is enrolled with `txt-ambiguous`, and its TXT keys aren't judged as reasons; every RR's `sid`, `k`
+and `streams` disagreements are still reported in `mismatches`.
 Every other enrolled candidate goes under `enrolled`, with `reasons` in place of `locators` and no
 locator at all. A lapsed lease is the case this is for: the planned sweeper removes a station's SRV
 and TXT and keeps its PTR (#217, bootstrap#1906), so such a station reads `"reasons":
 ["srv-absent", "txt-absent"]`. The reasons are `srv-absent`, `no-locator` (an SRV, but no in-zone target with a
-valid port), `txt-absent`, `txt-invalid` (the other TXT keys are then not judged), `txtvers`,
+valid port), `txt-absent`, `txt-invalid` (the other TXT keys are then not judged), `txt-ambiguous`
+(more than one TXT RR), `txtvers`,
 `sid-absent`, `sid`, `k` and `streams-absent`. `mismatches` is reported in both lists, as before.
 A `streams` disagreement alone leaves a station registered: the manifest, not the TXT, names its
 catalog. A consumer reads `stations` for places to listen and never needs to look at `enrolled` to
@@ -1228,8 +1235,12 @@ CI (`.github/workflows/tests.yml`, job `station-tests`) runs the same suite from
   - enrolled is not registered (#217), for browse and find alike: PTR, SRV and a valid TXT is registered; a
     PTR alone, an SRV or a TXT alone, a `sid` or `k` of another key, a missing `sid`, `txtvers` or `streams`,
     a malformed TXT, the pre-§13.2 record shape and an SRV with no in-zone locator are each enrolled with
-    their reasons and no locator; a `streams` disagreement alone stays registered; registered and enrolled
-    stations side by side; a find entry is the browse entry plus `matched_on` in both lists;
+    their reasons and no locator; keys are never merged across TXT RRs, so two partial RRs that only together
+    look valid, a valid RR beside a junk, a differing or a malformed one, and a valid RR beside one of
+    another `sid` are each enrolled with `txt-ambiguous` (through the real `DnsPythonResolver` too); one
+    valid TXT RR beside two SRV records is registered; a `streams` disagreement alone stays registered;
+    registered and enrolled stations side by side; a find entry is the browse entry plus `matched_on` in
+    both lists;
   - find: a stream glob over public names only, exact `sid` and `k`, AND, no match as an empty list, a TXT
     that cannot add a stream or a key, a malformed TXT enrolled without its locators, SRV and TXT asked only
     for matching stations, an out-of-zone instance ignored though it would match, the instance and value
