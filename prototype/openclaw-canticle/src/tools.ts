@@ -40,7 +40,7 @@ const DEFS: Record<ToolName, { label: string; description: string; parameters: O
   canticle_discover: {
     label: "Canticle discover",
     network: true,
-    description: "Browse an explicitly configured unicast DNS domain for locator hints of operator-cataloged stations with public streams. DNS never grants identity, trust, liveness, or permission to connect. Read only; at most 32 instances per call.",
+    description: "Browse an explicitly configured unicast DNS domain for locator hints of operator-cataloged stations with public streams. stations lists only registered ones (PTR, an in-zone SRV locator and a valid TXT for the cataloged key); enrolled lists the others the PTR names, with reasons and no locator, and they are not places to listen. A station whose SRV or TXT answer is negative with no SOA to verify it is enrolled as unverified-negative. A negative answer under another zone's SOA, an unverifiable negative for the service itself, a timeout or a SERVFAIL fails the browse. DNS never grants identity, trust, liveness, or permission to connect. Read only; at most 32 instances per call.",
     parameters: { type: "object", additionalProperties: false, required: ["domain"], properties: {
       domain: STRING, stream: { ...STRING, description: "Exact public stream name; no wildcard." },
     } },
