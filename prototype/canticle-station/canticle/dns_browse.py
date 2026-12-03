@@ -304,8 +304,9 @@ class Browser:
     def _entry(self, instance, grant, ptr):
         """(registered, entry) for one enrolled candidate.
 
-        Registered means an SRV with at least one in-zone locator, and a well-formed TXT with
-        `txtvers=1`, a `sid` equal to the grant's key id, no disagreeing `k`, and a `streams` key. The
+        Registered means an SRV with at least one in-zone locator, and exactly one TXT RR, which by
+        itself is well-formed with `txtvers=1`, a `sid` equal to the grant's key id, no disagreeing `k`,
+        and a `streams` key; keys are never merged across TXT RRs (`txt-ambiguous` otherwise). The
         entry is then the station row, with its locators. Otherwise the entry has `reasons` in their
         place, and no locator is given: an enrolled name is not a place to listen. Mismatches are
         reported either way (§13.4); a `streams` disagreement alone is only that, since the manifest,
@@ -313,9 +314,10 @@ class Browser:
         """
         srv = self._query(instance, "SRV")
         txt = self._query(instance, "TXT")
-        hints = {}
-        # A repeated key has no usable value, even if it appears again later.
-        duplicate_keys = set()
+        # Each TXT RR is its own record, parsed alone: keys are never merged across RRs, so partial
+        # RRs cannot add up to a registration (#217). Within an RR, a repeated key has no usable value,
+        # even if it appears again later.
+        records = []
         txt_invalid = False
         for strings in txt.records:
             if (not isinstance(strings, tuple) or len(strings) > MAX_TXT_STRINGS
@@ -323,6 +325,7 @@ class Browser:
                     or any(not isinstance(item, str) or "\ufffd" in item for item in strings)):
                 txt_invalid = True
                 continue
+            hints, duplicate_keys = {}, set()
             for item in strings:
                 if "=" in item:
                     k, v = item.split("=", 1)
@@ -333,15 +336,13 @@ class Browser:
                         txt_invalid = True
                     else:
                         hints[k] = v
+            records.append(hints)
         mismatches = []
         if txt_invalid:
             mismatches.append("txt-invalid")
-        if "sid" in hints and hints["sid"].lower() != grant.key_id.hex():
-            mismatches.append("sid")
-        if "k" in hints and hints["k"] != _key_hint(grant):
-            mismatches.append("k")
-        if "streams" in hints and set(hints["streams"].split(",")) != set(grant.public_streams):
-            mismatches.append("streams")
+        disagree = [self._disagreements(hints, grant) for hints in records]
+        for found in disagree:   # every RR's disagreements are alerts (§13.4), registered or not
+            mismatches += found
         endpoints = []
         for priority, weight, port, target in srv.records:
             target = str(target).lower().rstrip(".") + "."
@@ -356,14 +357,20 @@ class Browser:
             reasons.append("no-locator")
         if not txt.records:
             reasons.append("txt-absent")
-        elif txt_invalid:
-            reasons.append("txt-invalid")
+        elif txt_invalid or len(txt.records) > 1:
+            # More than one TXT RR is never registered, whatever each holds (RFC 6763 §6.8 lets a
+            # service type allow several, and §13.2 does not). The keys of such a TXT are not judged.
+            if txt_invalid:
+                reasons.append("txt-invalid")
+            if len(txt.records) > 1:
+                reasons.append("txt-ambiguous")
         else:
+            hints = records[0]
             if hints.get("txtvers") != TXTVERS:
                 reasons.append("txtvers")
             if "sid" not in hints:
                 reasons.append("sid-absent")
-            reasons += [key for key in ("sid", "k") if key in mismatches]
+            reasons += [key for key in ("sid", "k") if key in disagree[0]]
             if "streams" not in hints:
                 reasons.append("streams-absent")
         entry = {"station": grant.name, "key_id": grant.key_id.hex(),
@@ -376,3 +383,15 @@ class Browser:
         entry["mismatches"] = sorted(set(mismatches))
         entry["ttl"] = min(ptr.ttl, srv.ttl, txt.ttl)
         return not reasons, entry
+
+    @staticmethod
+    def _disagreements(hints, grant) -> list:
+        """The cross-checked keys of one TXT RR that disagree with the manifest grant."""
+        found = []
+        if "sid" in hints and hints["sid"].lower() != grant.key_id.hex():
+            found.append("sid")
+        if "k" in hints and hints["k"] != _key_hint(grant):
+            found.append("k")
+        if "streams" in hints and set(hints["streams"].split(",")) != set(grant.public_streams):
+            found.append("streams")
+        return found

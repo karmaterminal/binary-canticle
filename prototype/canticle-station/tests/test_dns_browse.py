@@ -92,14 +92,20 @@ class BrowseTests(unittest.TestCase):
     def test_duplicate_txt_keys_are_invalid_and_have_no_value(self):
         expected_sid = self.grant.key_id.hex()
         expected_key = 'ed25519:' + base64.b64encode(PUB).decode()
-        self.answers[(INSTANCE, 'TXT')] = Answer((('sid=0000000000000000', 'k=ed25519:bogus',
-                                                   'streams=hymn', f'SiD={expected_sid}'),
-                                                  (f'K={expected_key}', 'SID=ffffffffffffffff')),
+        # Within one TXT RR, a repeated key has no usable value, even if it appears again later.
+        self.answers[(INSTANCE, 'TXT')] = Answer((('txtvers=1', 'sid=0000000000000000', 'k=ed25519:bogus',
+                                                   'streams=hymn', f'SiD={expected_sid}', f'K={expected_key}'),),
                                                  120)
         row = Browser(FakeResolver(self.answers), self.manifest, 'example.org').browse()['enrolled'][0]
         self.assertEqual((row['mismatches'], row['reasons']), (['txt-invalid'], ['txt-invalid']))
         self.assertEqual(row['key_id'], expected_sid)
         self.assertEqual(row['public_streams'], ['hymn'])
+        # Across RRs keys are never merged (#217): each RR is its own record, judged alone, so the second
+        # RR's SID repeats nothing. Two RRs are ambiguous; each RR's disagreements are still reported.
+        self.answers[(INSTANCE, 'TXT')] = Answer((('sid=0000000000000000', 'k=ed25519:bogus', 'streams=hymn'),
+                                                  (f'K={expected_key}', f'SID={expected_sid}')), 120)
+        row = Browser(FakeResolver(self.answers), self.manifest, 'example.org').browse()['enrolled'][0]
+        self.assertEqual((row['mismatches'], row['reasons']), (['k', 'sid'], ['txt-ambiguous']))
 
     def test_lone_mixed_case_txt_keys_are_checked_for_mismatch(self):
         self.answers[(INSTANCE, 'TXT')] = Answer((('SiD=0000000000000000',
@@ -501,6 +507,17 @@ class RegistrationContractTests(unittest.TestCase):
             ('srv target out of zone', Answer(((0, 0, 47113, 'relay.evilnet.org.'),), 120), self.txt(*whole),
              ['no-locator'], ['srv-target']),
             ('srv port 0', Answer(((0, 0, 0, 'cael.example.org.'),), 120), self.txt(*whole), ['no-locator'], ['srv-target']),
+            # Several TXT RRs: keys are never merged across RRs, and more than one RR is never registered.
+            # Two partial RRs that only together hold txtvers, sid and streams (review 6172164860):
+            ('split across two RRs', self.srv, Answer((('txtvers=1', f'sid={sid}'), ('streams=ops.alarm,hymn',)), 120),
+             ['txt-ambiguous'], []),
+            ('valid RR plus a junk RR', self.srv, Answer((whole, ('junk',)), 120), ['txt-ambiguous'], []),
+            ('two valid RRs that differ', self.srv, Answer((whole, whole + ('carrier=1000',)), 120), ['txt-ambiguous'], []),
+            ('valid RR plus an RR of another sid', self.srv,
+             Answer((whole, ('txtvers=1', 'sid=0000000000000000', 'streams=ops.alarm,hymn')), 120),
+             ['txt-ambiguous'], ['sid']),
+            ('valid RR plus a malformed RR', self.srv, Answer((whole, ('streams=' + 'x' * 5000,)), 120),
+             ['txt-ambiguous', 'txt-invalid'], ['txt-invalid']),
         ]
         for name, srv, txt, reasons, mismatches in rows:
             with self.subTest(row=name):
@@ -510,6 +527,14 @@ class RegistrationContractTests(unittest.TestCase):
                     else:
                         self.answers[(INSTANCE, kind)] = answer
                 self.assert_enrolled(reasons, mismatches)
+
+    def test_control_one_valid_txt_rr_among_other_records_is_registered(self):
+        # The per-RR rule counts TXT RRs only: the SRV RRset may hold several records.
+        self.answers[(INSTANCE, 'SRV')] = Answer(((0, 0, 47113, 'cael.example.org.'), (1, 0, 47114, 'cael.example.org.')), 120)
+        for command, result in self.outputs().items():
+            with self.subTest(command=command):
+                self.assertEqual([(r['station'], len(r['locators'])) for r in result['stations']], [('cael', 2)])
+                self.assertEqual(result['enrolled'], [])
 
     def test_control_a_streams_disagreement_alone_stays_registered(self):
         # The manifest names the catalog and TXT never adds a stream, so `streams` is an alert, not a lapse.
@@ -750,6 +775,22 @@ class NegativeAnswerTests(unittest.TestCase):
                 self.assertEqual(result['stations'], [])
                 self.assertEqual([(e['station'], e['reasons']) for e in result['enrolled']],
                                  [('cael', ['srv-absent', 'txt-absent'])])
+
+    def test_txt_split_across_two_rrs_is_enrolled_in_both_commands(self):
+        # Through the real DnsPythonResolver, which keeps each TXT RR as its own tuple (review 6172164860).
+        dns = fake_dnspython(self.outcome)
+        sid = self.cael.key_id.hex()
+        self.outcomes = self.positive()
+        self.outcomes[(INSTANCE, 'TXT')] = Reply(120, [types.SimpleNamespace(strings=(b'txtvers=1', f'sid={sid}'.encode())),
+                                                       types.SimpleNamespace(strings=(b'streams=ops.alarm',))])
+        for command in ('dns-find', 'dns-browse'):
+            with self.subTest(command=command):
+                code, out, err = self.run_cli(command, dns)
+                self.assertEqual((code, err), (0, ''))
+                result = json.loads(out)
+                self.assertEqual(result['stations'], [])
+                self.assertEqual([(e['station'], e['reasons']) for e in result['enrolled']], [('cael', ['txt-ambiguous'])])
+                self.assertNotIn('47113', out)
 
     def test_control_an_instance_query_that_fails_is_an_error_never_enrolled(self):
         # A foreign or missing SOA, a timeout or SERVFAIL on SRV or TXT says nothing about the registration.
