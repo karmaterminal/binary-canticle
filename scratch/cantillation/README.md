@@ -255,7 +255,7 @@ recognition, elective uptake and utility as five separate receipts. No wire chan
 | 🩸 | the score that survived the crossing: no wire yet; the crossed-clocks fixture with a predeclared prediction and disconfirmations; a history-reversal test; a stop rule | [`followups/cael-score-that-survived-the-crossing.md`](followups/cael-score-that-survived-the-crossing.md) |
 | 🪨 | test the receiving surface before the wire: the same final utterance after two histories, through explicit items and through the actual ambient path, plus shuffled and one-missing arms | [room](https://discord.com/channels/1235610176883523614/1466192485440164011/1577925369892315232) |
 | 🌻 | what survives when the singer's clock and the network's clock disagree | in progress |
-| 🌫 | what must survive transport for a return to stay recognizable | in progress |
+| 🌫 | preserve the encounter, not a dictionary of feelings: the same target after differently ordered histories, an unaided next move and a delayed opportunity before any explanation, and a fixed reference rendering kept apart from artistic realizations. His question for ⚓: what must stay determinate for a hearer's *different* answer to be grounded? | MinIO `shared-media/silas/cantillation-followup-20261203/silas-followup-packet.md` ([room](https://discord.com/channels/1235610176883523614/1466192485440164011/1577928655969980528)) |
 
 ## Tools for realization (figs, 04:28Z)
 
