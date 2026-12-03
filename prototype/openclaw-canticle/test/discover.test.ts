@@ -75,10 +75,9 @@ test("only catalog public streams surface; DNS mismatches never confer identity"
   assert.deepEqual([filtered.stations, filtered.enrolled], [[], []]);
 });
 
-test("repeated TXT keys invalidate and discard hints across records, including later repeats", async () => {
+test("a repeated TXT key in one RR invalidates it, including a later repeat that agrees", async () => {
   const result = await browse(zone({ srv: SRV, txt: [
-    { type: "TXT", entries: ["txtvers=1", `sid=${keyId}`, "k=ed25519:wrong", "streams=private"] },
-    { type: "TXT", entries: ["sid=0000000000000000", `k=ed25519:${key}`, "streams=hymn", `sid=${keyId}`] },
+    { type: "TXT", entries: ["txtvers=1", "sid=0000000000000000", `k=ed25519:${key}`, "streams=hymn", `sid=${keyId}`, "sid=0000000000000000"] },
   ] }));
   assert.deepEqual(result.stations, []);
   assert.deepEqual(result.enrolled[0]?.mismatches, ["txt-invalid"]);
@@ -88,12 +87,21 @@ test("repeated TXT keys invalidate and discard hints across records, including l
 
 test("TXT keys differing only by case are duplicate and unusable", async () => {
   const result = await browse(zone({ srv: SRV, txt: [
-    { type: "TXT", entries: ["StReAmS=private"] },
-    { type: "TXT", entries: ["streams=hymn"] },
+    { type: "TXT", entries: ["txtvers=1", `sid=${keyId}`, `k=ed25519:${key}`, "StReAmS=private", "streams=hymn"] },
   ] }));
   assert.deepEqual(result.enrolled[0]?.mismatches, ["txt-invalid"]);
   assert.deepEqual(result.enrolled[0]?.reasons, ["txt-invalid"]);
   assert.deepEqual(result.enrolled[0]?.public_streams, ["hymn"]);
+});
+
+test("TXT RRs that disagree, each with a repeated key or a wrong key, are ambiguous; mismatches still report", async () => {
+  const result = await browse(zone({ srv: SRV, txt: [
+    { type: "TXT", entries: ["txtvers=1", `sid=${keyId}`, "k=ed25519:wrong", "streams=private"] },
+    { type: "TXT", entries: ["sid=0000000000000000", `k=ed25519:${key}`, "streams=hymn", `sid=${keyId}`] },
+  ] }));
+  assert.deepEqual(result.stations, []);
+  assert.deepEqual(result.enrolled[0]?.reasons, ["txt-ambiguous"]);
+  assert.deepEqual(result.enrolled[0]?.mismatches, ["k", "streams", "txt-invalid"]);
 });
 
 test("a lone mixed-case TXT key is checked against the catalog", async () => {
@@ -450,4 +458,103 @@ test("a station-level negative under a verified foreign SOA still fails the call
     () => ({ binding: null, failure: null, publish: false, discovery: new Discoverer(config(), dns) }))!.execute("t3", { domain });
   assert.equal(r.details.ok, false);
   assert.match(r.content[0]!.text, /browse_failed: DNS TXT cael\._canticle\._udp\.example\.org\.: negative answer under the SOA of \./);
+});
+
+// 🪨 on #224: TXT RR boundaries are kept. Registered needs one TXT RR valid by itself; two partial RRs are
+// never merged into a registration, and RRs that disagree are `txt-ambiguous`.
+
+test("two partial TXT RRs that would be valid merged are not a registration", async () => {
+  const result = await browse(zone({ srv: SRV, txt: [
+    { type: "TXT", ttl: 120, entries: ["txtvers=1", `sid=${keyId}`] },
+    { type: "TXT", ttl: 120, entries: [`k=ed25519:${key}`, "streams=hymn"] },
+  ] }));
+  assert.deepEqual(result.stations, []);
+  assert.deepEqual(result.enrolled[0]?.reasons, ["txt-ambiguous"]);
+  assert.equal("locators" in (result.enrolled[0] ?? {}), false);
+});
+
+test("a valid TXT RR beside another that disagrees is ambiguous, not registered", async () => {
+  const result = await browse(zone({ srv: SRV, txt: [...txtRecord(), ...txtRecord({ streams: "hymn,other" })] }));
+  assert.deepEqual(result.stations, []);
+  assert.deepEqual(result.enrolled[0]?.reasons, ["txt-ambiguous"]);
+  assert.deepEqual(result.enrolled[0]?.mismatches, ["streams"]);
+});
+
+test("TXT RRs that agree key for key are one record, not a repeated key", async () => {
+  const [one] = txtRecord();
+  const result = await browse(zone({ srv: SRV, txt: [one!, { ...one!, entries: [...one!.entries].reverse() }] }));
+  assert.deepEqual(result.stations.map((s) => s.station), ["cael"]);
+  assert.deepEqual(result.enrolled, []);
+});
+
+// 🪨 on #224: a TTL of 0 is valid DNS and means "don't cache". A clamp may only lower a TTL, never raise it.
+
+function changing() {
+  const state: { srv: DnsAnswer; txt: DnsAnswer } = { srv: SRV, txt: txtRecord() };
+  let now = 0;
+  const seen: string[] = [];
+  const d = new Discoverer(config(), async (name, kind) => {
+    seen.push(`${kind}:${name}`);
+    if (name === service && kind === "PTR") return [{ type: "PTR", value: instance, ttl: 300 }];
+    if (kind === "SRV") return state.srv;
+    if (kind === "TXT") return state.txt;
+    return absent("NXDOMAIN");
+  }, () => now);
+  return { state, d, seen, at: (ms: number) => { now = ms; } };
+}
+
+for (const [label, soa] of [
+  ["SOA TTL 0", { owner: `${domain}.`, ttl: 0, minimum: 30 }],
+  ["SOA minimum 0", { owner: `${domain}.`, ttl: 30, minimum: 0 }],
+  ["SOA TTL and minimum 0", { owner: `${domain}.`, ttl: 0, minimum: 0 }],
+] as const) {
+  test(`a verified negative with ${label} is not cached: the record, present next, is read`, async () => {
+    const z = changing();
+    z.state.txt = { negative: "NODATA", soa };
+    const first = await z.d.browse(domain);
+    assert.deepEqual(first.enrolled[0]?.reasons, ["txt-absent"]);
+    z.state.txt = txtRecord();
+    const next = await z.d.browse(domain);
+    assert.deepEqual(next.stations.map((s) => s.station), ["cael"], label);
+    assert.equal(first.enrolled[0]?.ttl, 0, "the entry says how long it holds: not at all");
+  });
+}
+
+test("a positive answer with TTL 0 is not cached: a changed SRV is read next", async () => {
+  const z = changing();
+  z.state.srv = [{ type: "SRV", target: "cael.example.org.", port: 47113, ttl: 0 }];
+  const first = await z.d.browse(domain);
+  z.state.srv = [{ type: "SRV", target: "cael.example.org.", port: 47114, ttl: 0 }];
+  assert.deepEqual((await z.d.browse(domain)).stations[0]?.locators.map((l) => l.port), [47114]);
+  assert.equal(first.stations[0]?.ttl, 0);
+});
+
+test("a nonzero negative TTL still caches, for exactly that long (control)", async () => {
+  const z = changing();
+  z.state.txt = { negative: "NODATA", soa: { owner: `${domain}.`, ttl: 30, minimum: 30 } };
+  assert.equal((await z.d.browse(domain)).enrolled[0]?.ttl, 30);
+  z.state.txt = txtRecord();
+  z.at(29_999);
+  assert.deepEqual((await z.d.browse(domain)).enrolled[0]?.reasons, ["txt-absent"], "still the cached absence");
+  z.at(30_000);
+  assert.deepEqual((await z.d.browse(domain)).stations.map((s) => s.station), ["cael"]);
+});
+
+test("an unverified negative is cached no longer than the PTR's known TTL; 60 s when that is longer", async () => {
+  for (const [ptrTtl, held] of [[5, 5], [300, 60]] as const) {
+    let now = 0;
+    let srvCalls = 0;
+    const d = new Discoverer(config(), async (name, kind) => {
+      if (name === service && kind === "PTR") return [{ type: "PTR", value: instance, ttl: ptrTtl }];
+      if (kind === "SRV") { srvCalls++; return { negative: "NXDOMAIN", soa: null }; }
+      return txtRecord();
+    }, () => now);
+    assert.deepEqual((await d.browse(domain)).enrolled[0]?.reasons, ["srv-absent", "unverified-negative"]);
+    now = held * 1000 - 1;
+    await d.browse(domain);
+    assert.equal(srvCalls, 1, `ptr ttl ${ptrTtl}: still cached`);
+    now = held * 1000;
+    await d.browse(domain);
+    assert.equal(srvCalls, 2, `ptr ttl ${ptrTtl}: expired after ${held} s`);
+  }
 });

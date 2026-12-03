@@ -26,8 +26,8 @@ export type DnsReader = (name: string, kind: RecordKind) => Promise<DnsAnswer>;
 type TypedResolver = Pick<Resolver, "resolvePtr" | "resolveSrv" | "resolveTxt" | "cancel">;
 
 export type Locator = { target: string; port: number; priority: number; weight: number };
-export type EnrolledReason = "srv-absent" | "no-locator" | "txt-absent" | "txt-invalid" | "txtvers" | "sid-absent" | "sid" | "k" |
-  "streams-absent" | "unverified-negative";
+export type EnrolledReason = "srv-absent" | "no-locator" | "txt-absent" | "txt-invalid" | "txt-ambiguous" | "txtvers" | "sid-absent" |
+  "sid" | "k" | "streams-absent" | "unverified-negative";
 type Entry = { station: string; key_id: string; public_streams: string[]; mismatches: string[]; ttl: number };
 /** PTR + an in-zone SRV locator + a valid §13.2 TXT for the catalog key: a place to listen. */
 export type RegisteredStation = Entry & { locators: Locator[] };
@@ -102,7 +102,37 @@ export const systemDns: DnsReader = createSystemDns();
 
 /** `unverified`: a negative answer with no SOA seen, so neither a record nor a shown absence. */
 type Answer = { records: RecordHint[]; ttl: number; unverified?: true };
-const ttlOf = (v: unknown) => Number.isSafeInteger(v) && (v as number) > 0 ? v as number : NEGATIVE_TTL;
+/**
+ * A TTL as the answer gives it: whole seconds, 0 included (valid DNS: "don't cache"), or undefined when the
+ * answer carries none (node:dns rows never do). One that is present but malformed reads as 0. Every clamp on a
+ * TTL below only lowers it; an unknown TTL falls back to NEGATIVE_TTL (60 s).
+ */
+const ttlOf = (v: unknown): number | undefined =>
+  v === undefined || v === null ? undefined : Number.isSafeInteger(v) && (v as number) >= 0 ? v as number : 0;
+
+/** One TXT RR read by itself: its keys (a repeated key has no usable value), and whether it is malformed. */
+type TxtRead = { invalid: boolean; hints: Map<string, string> };
+function readTxt(r: RecordHint): TxtRead {
+  const hints = new Map<string, string>();
+  const entries = r.entries;
+  if (!Array.isArray(entries) || entries.length > 32 || entries.some((x) => typeof x !== "string") ||
+      entries.reduce((n, x) => n + Buffer.byteLength(x), 0) > 4096) return { invalid: true, hints };
+  const seenKeys = new Set<string>();
+  let invalid = false;
+  for (const entry of entries) {
+    const i = entry.indexOf("=");
+    if (i <= 0 || i > 9) continue;
+    const name = entry.slice(0, i).toLowerCase();
+    if (seenKeys.has(name)) {
+      invalid = true;
+      hints.delete(name); // A repeated key is unusable, even if a later value agrees.
+    } else {
+      seenKeys.add(name);
+      hints.set(name, entry.slice(i + 1));
+    }
+  }
+  return { invalid, hints };
+}
 
 export class Discoverer {
   private cache = new Map<string, { until: number; answer: Answer }>();
@@ -114,10 +144,13 @@ export class Discoverer {
   }
 
   /**
-   * One answer, cached for its TTL. A negative answer under another zone's SOA throws and is never cached. One
-   * with no SOA seen throws for the service; for a station (`station`), it is an unverified empty answer.
+   * One answer, cached for its TTL, and not at all when that is 0. A negative answer under another zone's SOA
+   * throws and is never cached. One with no SOA seen throws for the service. For a station's SRV or TXT
+   * (`unverifiedBound` given: the TTL of the PTR that listed it), it is an unverified empty answer, cached for
+   * NEGATIVE_TTL or that bound, whichever is shorter: it has no TTL of its own.
    */
-  private async query(name: string, kind: RecordKind, zone: string, station = false): Promise<Answer> {
+  private async query(name: string, kind: RecordKind, zone: string, unverifiedBound?: number): Promise<Answer> {
+    const station = unverifiedBound !== undefined;
     const key = `${kind}:${name}`;
     const cached = this.cache.get(key);
     if (cached && cached.until > this.now()) return cached.answer;
@@ -128,23 +161,26 @@ export class Discoverer {
       // No record of the kind asked for, and no SOA to say whose absence it is.
       if (!records.length && !station) throw new ForeignNegativeAnswer(name, kind, null, zone);
       answer = records.length
-        ? { records, ttl: Math.max(1, Math.min(MAX_TTL, ...records.map((r) => ttlOf(r.ttl)))) }
-        : { records, ttl: NEGATIVE_TTL, unverified: true };
+        ? { records, ttl: Math.min(MAX_TTL, ...records.map((r) => ttlOf(r.ttl) ?? NEGATIVE_TTL)) }
+        : { records, ttl: Math.min(NEGATIVE_TTL, unverifiedBound!), unverified: true };
     } else {
       const soa = response?.soa;
       const owner = soa && typeof soa.owner === "string" ? absolute(soa.owner) : null;
       if (owner === null) {
         if (!station) throw new ForeignNegativeAnswer(name, kind, null, zone);
-        answer = { records: [], ttl: NEGATIVE_TTL, unverified: true };
+        answer = { records: [], ttl: Math.min(NEGATIVE_TTL, unverifiedBound!), unverified: true };
       } else if (within(owner, zone) && within(absolute(name), owner)) {
-        // The zone itself, or a zone cut below it that holds the queried name.
-        answer = { records: [], ttl: Math.max(1, Math.min(NEGATIVE_TTL, ttlOf(soa!.ttl), ttlOf(soa!.minimum))) };
+        // The zone itself, or a zone cut below it that holds the queried name. RFC 2308: the negative TTL is
+        // min(SOA TTL, SOA minimum), 0 included.
+        answer = { records: [], ttl: Math.min(NEGATIVE_TTL, ttlOf(soa!.ttl) ?? NEGATIVE_TTL, ttlOf(soa!.minimum) ?? NEGATIVE_TTL) };
       } else {
         throw new ForeignNegativeAnswer(name, kind, owner, zone);
       }
     }
-    if (this.cache.size >= MAX_CACHE) this.cache.delete(this.cache.keys().next().value!);
-    this.cache.set(key, { until: this.now() + answer.ttl * 1000, answer });
+    if (answer.ttl > 0) {
+      if (this.cache.size >= MAX_CACHE) this.cache.delete(this.cache.keys().next().value!);
+      this.cache.set(key, { until: this.now() + answer.ttl * 1000, answer });
+    }
     return answer;
   }
 
@@ -172,34 +208,20 @@ export class Discoverer {
       if (!grant || !grant.publicStreams.length || (stream && !grant.publicStreams.includes(stream))) continue;
       // The cap counts both lists, so it still bounds the SRV and TXT queries at 2 × MAX_RESULTS.
       if (stations.length + enrolled.length >= MAX_RESULTS) { outputTruncated = true; break; }
-      const [srv, txt] = await Promise.all([this.query(instance, "SRV", zone, true), this.query(instance, "TXT", zone, true)]);
-      const hints = new Map<string, string>();
-      const seenKeys = new Set<string>();
-      let invalid = false;
-      for (const r of txt.records) {
-        const entries = r.entries;
-        if (!Array.isArray(entries) || entries.length > 32 || entries.some((x) => typeof x !== "string") ||
-            entries.reduce((n, x) => n + Buffer.byteLength(x), 0) > 4096) { invalid = true; continue; }
-        for (const entry of entries) {
-          const i = entry.indexOf("=");
-          if (i <= 0 || i > 9) continue;
-          const name = entry.slice(0, i).toLowerCase();
-          if (seenKeys.has(name)) {
-            invalid = true;
-            hints.delete(name); // A repeated key is unusable, even if a later value agrees.
-          } else {
-            seenKeys.add(name);
-            hints.set(name, entry.slice(i + 1));
-          }
-        }
-      }
+      const [srv, txt] = await Promise.all([this.query(instance, "SRV", zone, ptr.ttl), this.query(instance, "TXT", zone, ptr.ttl)]);
+      // Each TXT RR is read by itself: two partial RRs are never merged into one registration (🪨 on #224).
+      const reads = txt.records.map(readTxt);
+      const shapes = new Set(reads.map((t) => JSON.stringify([t.invalid, [...t.hints].sort(([a], [b]) => a < b ? -1 : 1)])));
       const key = Buffer.from(grant.publicKey, "base64");
       const keyId = createHash("sha256").update(key).digest("hex").slice(0, 16);
-      const mismatches: string[] = [];
-      if (invalid) mismatches.push("txt-invalid");
-      if (hints.has("sid") && hints.get("sid")!.toLowerCase() !== keyId) mismatches.push("sid");
-      if (hints.has("k") && hints.get("k") !== `ed25519:${grant.publicKey}`) mismatches.push("k");
-      if (hints.has("streams") && hints.get("streams") !== grant.publicStreams.join(",")) mismatches.push("streams");
+      const disagreements = ({ invalid, hints }: TxtRead) => [
+        ...(invalid ? ["txt-invalid"] : []),
+        ...(hints.has("sid") && hints.get("sid")!.toLowerCase() !== keyId ? ["sid"] : []),
+        ...(hints.has("k") && hints.get("k") !== `ed25519:${grant.publicKey}` ? ["k"] : []),
+        ...(hints.has("streams") && hints.get("streams") !== grant.publicStreams.join(",") ? ["streams"] : []),
+      ];
+      // Mismatches are reported for every RR (§13.4); registration is judged on one.
+      const mismatches: string[] = reads.flatMap(disagreements);
       const locators: Locator[] = [];
       for (const r of srv.records) {
         // Same as the PTR above: node:dns returns the SRV target undotted ("silas.dandelion.cult").
@@ -217,12 +239,15 @@ export class Discoverer {
       // An absence no SOA vouches for: not a locator, and not shown absent either.
       if (srv.unverified || txt.unverified) reasons.push("unverified-negative");
       if (!txt.records.length) reasons.push("txt-absent");
-      else if (invalid) reasons.push("txt-invalid"); // The other keys of an invalid TXT are not judged.
+      else if (shapes.size > 1) reasons.push("txt-ambiguous"); // RRs that disagree: none of them is the record.
+      else if (reads[0]!.invalid) reasons.push("txt-invalid"); // The other keys of an invalid TXT are not judged.
       else {
+        const { hints } = reads[0]!;
+        const off = disagreements(reads[0]!);
         if (hints.get("txtvers") !== TXTVERS) reasons.push("txtvers");
         if (!hints.has("sid")) reasons.push("sid-absent");
-        if (mismatches.includes("sid")) reasons.push("sid");
-        if (mismatches.includes("k")) reasons.push("k");
+        if (off.includes("sid")) reasons.push("sid");
+        if (off.includes("k")) reasons.push("k");
         if (!hints.has("streams")) reasons.push("streams-absent");
       }
       // A streams disagreement alone is a mismatch (§13.4), not a reason: the catalog, not the TXT, names streams.

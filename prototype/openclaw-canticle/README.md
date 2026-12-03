@@ -533,8 +533,8 @@ CANTICLE_INTEROP=require node --test 'test/*.test.ts'   # fail, rather than skip
   under `stations` with its locators, only with a PTR, an SRV with at least one in-zone locator, and a §13.2
   TXT with `txtvers=1`, a `sid` equal to the catalog key id, no disagreeing `k`, and a `streams` key. Every
   other station the PTR names is **enrolled**: listed under `enrolled` with `reasons` (`srv-absent`,
-  `no-locator`, `txt-absent`, `txt-invalid`, `txtvers`, `sid-absent`, `sid`, `k`, `streams-absent`,
-  `unverified-negative`) and no
+  `no-locator`, `txt-absent`, `txt-invalid`, `txt-ambiguous`, `txtvers`, `sid-absent`, `sid`, `k`,
+  `streams-absent`, `unverified-negative`) and no
   locator. A lapsed lease leaves a PTR alone, which is enrolled. Neither list says a station is alive.
 - It fails closed (#218). A negative answer (NXDOMAIN or NODATA) is an absence only under the domain's own SOA,
   or a zone cut below it that holds the name. Under another zone's SOA, at any level, or on a timeout or
@@ -545,7 +545,14 @@ CANTICLE_INTEROP=require node --test 'test/*.test.ts'   # fail, rather than skip
   beside `srv-absent`/`txt-absent`: not a place to listen, and not shown absent either. A lapsed lease is normal
   (bootstrap#1906), so one never fails the call for the other stations. A resolver that can show the authority
   section returns `{negative, soa}` from its `DnsReader`, and turns `unverified-negative` into a verified
-  `srv-absent`/`txt-absent`; a `node:dgram` reader that parses it is the follow-up.
+  `srv-absent`/`txt-absent`; a `node:dgram` reader that parses it is the follow-up. Until then an empty fleet
+  zone reads as an error on this path, never as "0 stations": that is fail-closed, not an outage.
+- Each TXT RR is judged by itself. A station registers only when one TXT RR is valid on its own; two partial
+  RRs are never merged into a registration, and RRs that disagree make it `txt-ambiguous` (enrolled).
+- Cache TTLs only ever come down from what the answer says: a record's TTL (capped at 300 s), a negative
+  answer's min(SOA TTL, SOA minimum) (RFC 2308, capped at 60 s), and a TTL of 0 is not cached at all. An answer
+  with no TTL (node:dns rows carry none) is cached 60 s. An `unverified-negative` has no TTL of its own: it is
+  cached 60 s, or for the TTL of the PTR that listed the station when that is shorter.
 - Typecheck: `tsc -p tsconfig.json` with `typescript` and `@types/node` as locked in
   `.github/ci/openclaw-canticle/` (CI runs it).
 - Two fixtures in `prototype/canticle-station/tests/fixtures/` are written for both this plugin and
