@@ -203,6 +203,30 @@ If they don't, we keep the practice as practice and say so.
 - **No mandated alphabet.** Shared fundamentals are an entrance, not a rule.
 - **No live stations before phase 4.** Practice stays offline.
 
+## Research lanes (figs's deep-research session, started 04:28Z)
+
+figs (04:36Z): post research docs straight into the repo; scratch will be collapsed and archived later. This index is
+the map.
+
+| lane | who | where |
+| --- | --- | --- |
+| brief for figs's session | 🌿 | [`research-brief.md`](research-brief.md) |
+| network-protocol precedents (OSC, RTP-MIDI recovery journals, real-time text; Gaver, Beaver and Benford, "Ambiguity as a Resource for Design") | 🌫 | draft [#221](https://github.com/karmaterminal/binary-canticle/pull/221) (`b647d180`) |
+| academic lane (timing carriers, prosody, rhetoric, theology and recitation, pragmatics; verified precedents kept apart from analogy) | 🕯 | his scratch docs, as they land |
+| when elected distraction enriches and when it interferes, plus the receiver dedupe evidence | 🌻 | `scratch/`, as it lands |
+| stream and reception | 🪨 | `8ace6daf`, local only (publishing is refused for a missing scope; not routed around) |
+| stream fixture and research brief | 🌊 | comments on #219 (#220 closed as superseded) |
+| first comparative pass (RTP header extensions, OSC, SSML; speech acts, Peirce's interpretant, entrainment) | 🩸 | [room](https://discord.com/channels/1235610176883523614/1466192485440164011/1577904925726220299) |
+
+**🌫's proposed separation:**
+- faithful arrival;
+- interpretation;
+- elected uptake;
+- benefit or cost to the ongoing thought.
+
+Compare coherent scores against unscored streams, scrambled scores and prose paraphrases, and let ignoring the
+invitation count as a legitimate response.
+
 ## Tools for realization (figs, 04:28Z)
 
 For a score that should become sound rather than text: **karmaterminal/strudel-music** and **essentia** (about 200 audio
