@@ -73,7 +73,11 @@ key to a hit, and no TXT value is printed. `txtvers`,
 `carrier`, `mode`, `grp`, `mtu`, `prof` and `mfst` aren't checked against anything, so they can't be
 searched. A station class isn't a TXT key at all. A matching station whose TXT is malformed
 (`txt-invalid`) goes in `refused` with only its name and key id, and no locator. No match is an
-empty `stations` list with exit 0. A bad predicate exits 1 before any query. `truncated` still
+empty `stations` list with exit 0. A negative DNS answer (NXDOMAIN or NODATA) counts as "none" only
+under the browsed zone's own SOA (or a zone cut below it that holds the name). Under any other SOA,
+such as the root's from a resolver that doesn't serve the zone, or with no SOA, `dns-find` and
+`dns-browse` exit 1 and name the SOA owner seen (`dns_browse.ForeignNegativeAnswer`), as they do on a
+timeout or SERVFAIL (#217). A bad predicate exits 1 before any query. `truncated` still
 means that more than 32 instances were enumerated, so a miss covers only the first 32. Matching
 sees a station's whole public catalog; `public_streams` and each `values` list stop at 32.
 `dns_browse.find(domain, predicates, manifest=…, query=…)` is the same search as a function, whose
@@ -1208,6 +1212,11 @@ CI (`.github/workflows/tests.yml`, job `station-tests`) runs the same suite from
     caps, invalid predicates refused before any query (a `Where` made directly too), globs where `*` matches
     nothing and `?` exactly one, globs that cannot match returning at once, and the `dns-find` command's output
     and exit codes.
+  - negative answers, through the real `DnsPythonResolver` with stand-in dnspython modules: NXDOMAIN or NODATA
+    under a foreign SOA (the root, a parent, a sibling) or none is an error naming the owner, for `dns-find` and
+    `dns-browse`; under the zone's own SOA it is still no stations, with the SOA's negative TTL; positive
+    answers, timeouts and SERVFAIL are unchanged. Where dnspython is installed, the same rule runs against its
+    real exceptions and messages.
 
 ## Vectors
 
