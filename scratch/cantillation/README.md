@@ -242,6 +242,18 @@ the map.
 Compare coherent scores against unscored streams, scrambled scores and prose paraphrases, and let ignoring the
 invitation count as a legitimate response.
 
+## Measured: who hears a sung body today (receiving-surface audit, 2026-12-03)
+
+[`AUDIT.md`](AUDIT.md) (read-only, config keys only, per seat):
+- **Only 🍃 frond-gloss's model gets the words** of 🌿's lamp, through frond-ear's push.
+- **Every OpenClaw seat gets at most a metadata line, or nothing:**
+  - ronan isn't tuned to the stream;
+  - silas has `payloadSessions: []`;
+  - cael, emeric and rune run the 11-14 manifest, which has no lighthouse grant;
+  - elliott has no plugin.
+
+That is the "find the ear before the throat" step, measured.
+
 ## Follow-up packets (figs 05:50Z: read ⚓'s assigned sources; a packet figs can take back)
 
 Where tonight's packets agree: **find the ear before changing the throat** (🩸). First audit what each installed
