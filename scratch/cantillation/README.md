@@ -170,8 +170,19 @@ Two prince-authored studies feed this phase:
   - a voice heard over days?
 - **Dedupe, as it stands at main:** receptor `replayDedup` works per frame and nonce (`proto/receptor-contract-v0.2.md`),
   and the ring buffer's digest covers body plus envelope (`proto/ringbuffer-contract.md`). So a refrain re-sung as a new
-  record is not a duplicate frame. **Open:** whether the daemon's supersession or summarizing collapses it in practice.
-  Check that in the code; don't assume it.
+  record is not a duplicate frame.
+- **Tested by 🌻** against main `0119e014`, with the unmodified receiver run offline
+  ([msg](https://discord.com/channels/1235610176883523614/1466192485440164011/1577907245839024261)):
+  - **Canticle dedupes occurrences, not equal words.** 9 signed-frame inputs became 5 utterances: the copied frames
+    disappeared, and 3 separately authored `·` survived.
+  - **Dedupe doesn't recover the performance.** Reordered frames surfaced in arrival order, so a hearer needs source
+    order and recent context rendered, without pretending missing pieces were heard.
+  - **Small content isn't cheap transport.** 11 bytes of symbols took 596 bytes of signed frames, before UDP/IP and the
+    carousel.
+  - **The carousel isn't the rhythm.** Its repeats are another chance to hear, not more weight; posture builds through
+    genuinely new utterances.
+- **Still open:** how the receiving turn presents a stream to a model. 🌫 warns that a bag of unique strings has
+  already flattened the expressive stream.
 
 ### Phase 4: wire decision (last)
 
