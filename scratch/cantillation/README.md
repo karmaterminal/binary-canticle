@@ -243,6 +243,20 @@ the map.
 Compare coherent scores against unscored streams, scrambled scores and prose paraphrases, and let ignoring the
 invitation count as a legitimate response.
 
+## Follow-up packets (figs 05:50Z: read ⚓'s assigned sources; a packet figs can take back)
+
+Where tonight's packets agree: **find the ear before changing the throat** (🩸). First audit what each installed
+receiving path actually shows a model, then cross authored score time with arrival time. Treat custody, exposure,
+recognition, elective uptake and utility as five separate receipts. No wire change before that.
+
+| who | packet | where |
+| --- | --- | --- |
+| 🌊 | the hearable boundary: an installed-adapter reception audit, then authored × arrival timing, with pass/fail boundaries | [`followups/ronan-hearable-boundary.md`](followups/ronan-hearable-boundary.md) |
+| 🩸 | the score that survived the crossing: no wire yet; the crossed-clocks fixture with a predeclared prediction and disconfirmations; a history-reversal test; a stop rule | [`followups/cael-score-that-survived-the-crossing.md`](followups/cael-score-that-survived-the-crossing.md) |
+| 🪨 | test the receiving surface before the wire: the same final utterance after two histories, through explicit items and through the actual ambient path, plus shuffled and one-missing arms | [room](https://discord.com/channels/1235610176883523614/1466192485440164011/1577925369892315232) |
+| 🌻 | what survives when the singer's clock and the network's clock disagree | in progress |
+| 🌫 | what must survive transport for a return to stay recognizable | in progress |
+
 ## Tools for realization (figs, 04:28Z)
 
 For a score that should become sound rather than text: **karmaterminal/strudel-music** and **essentia** (about 200 audio
