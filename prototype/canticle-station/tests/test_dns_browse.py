@@ -822,6 +822,104 @@ class NegativeAnswerTests(unittest.TestCase):
                 self.assertNotIn('negative answer', err)
 
 
+class ZeroTtlTests(unittest.TestCase):
+    """A TTL of 0 means "don't cache" (RFC 1035 §3.2.1, RFC 2308 §5), so it is kept as 0: the answer is not
+    cached, and a row that rests on it reports `ttl` 0. MAX_TTL and NEGATIVE_TTL only ever lower a TTL.
+    The same rule as #224's Node `canticle_discover`.
+    """
+
+    def setUp(self):
+        self.cael = StationEntry('cael', PUB, frozenset(), streams=('ops.alarm',), public_streams=('ops.alarm',))
+        self.manifest = Manifest([self.cael])
+        self.now = 0
+        self.sid = self.cael.key_id.hex()
+
+    def answers(self, ptr=300, srv=120, txt=120):
+        return {
+            (SERVICE, 'PTR'): Answer((INSTANCE,), ptr),
+            (INSTANCE, 'SRV'): Answer(((0, 0, 47113, 'cael.example.org.'),), srv),
+            (INSTANCE, 'TXT'): Answer((('txtvers=1', f'sid={self.sid}', 'streams=ops.alarm'),), txt),
+        }
+
+    def browse_twice(self, resolver):
+        browser = Browser(resolver, self.manifest, 'example.org', lambda: self.now)
+        first, second = browser.browse(), browser.browse()
+        return first, second, browser
+
+    def test_positive_ttl_zero_is_not_cached_and_reported_as_zero(self):
+        for kind, name in (('PTR', SERVICE), ('SRV', INSTANCE), ('TXT', INSTANCE)):
+            with self.subTest(kind=kind):
+                resolver = FakeResolver(self.answers(**{kind.lower(): 0}))
+                first, second, browser = self.browse_twice(resolver)
+                for result in (first, second):
+                    self.assertEqual([(r['station'], r['ttl']) for r in result['stations']], [('cael', 0)])
+                # Asked again on the second browse (not cached); the others came from the cache.
+                self.assertEqual(resolver.calls.count((name, kind)), 2)
+                self.assertEqual(len(resolver.calls), 4)
+                self.assertNotIn((name.lower(), kind), browser.cache)
+
+    def test_control_nonzero_ttl_is_cached_until_it_expires(self):
+        resolver = FakeResolver(self.answers(srv=1))
+        first, second, browser = self.browse_twice(resolver)
+        self.assertEqual((first['stations'][0]['ttl'], len(resolver.calls)), (1, 3))
+        self.now = 1   # the 1 s SRV entry has expired; PTR and TXT have not
+        browser.browse()
+        self.assertEqual(resolver.calls[3:], [(INSTANCE, 'SRV')])
+
+    def test_control_caps_only_lower_a_ttl(self):
+        resolver = FakeResolver(self.answers(ptr=86400, srv=3600, txt=dns_browse.MAX_TTL - 1))
+        row = Browser(resolver, self.manifest, 'example.org').browse()['stations'][0]
+        self.assertEqual(row['ttl'], dns_browse.MAX_TTL - 1)
+        resolver = FakeResolver({(SERVICE, 'PTR'): Answer((), 3600)})
+        browser = Browser(resolver, self.manifest, 'example.org', lambda: self.now)
+        browser.browse()
+        self.assertEqual(browser.cache[(SERVICE, 'PTR')][1].ttl, dns_browse.NEGATIVE_TTL)
+
+    def through_dnspython(self, owner_ttl, minimum, kind):
+        """Browse twice through the real DnsPythonResolver, `kind` answered NXDOMAIN under the zone's own SOA
+        with the given SOA TTL and minimum; returns the two results and how often each name was resolved."""
+        calls = []
+        outcomes = {
+            (SERVICE, 'PTR'): Reply(300, [types.SimpleNamespace(target=INSTANCE)]),
+            (INSTANCE, 'SRV'): Reply(120, [types.SimpleNamespace(priority=0, weight=0, port=47113,
+                                                                  target='cael.example.org.')]),
+            (INSTANCE, 'TXT'): Reply(120, [types.SimpleNamespace(strings=(b'txtvers=1', f'sid={self.sid}'.encode(),
+                                                                         b'streams=ops.alarm'))]),
+        }
+
+        def outcome(name, kind_asked):
+            calls.append((name, kind_asked))
+            found = outcomes[(name, kind_asked)]
+            if (name, kind_asked) == target:
+                raise dns['dns.resolver'].NXDOMAIN(soa_response('example.org.', ttl=owner_ttl, minimum=minimum))
+            return found
+
+        dns = fake_dnspython(outcome)
+        target = (SERVICE if kind == 'PTR' else INSTANCE, kind)
+        with mock.patch.dict(sys.modules, dns):
+            first, second, _ = self.browse_twice(dns_browse.DnsPythonResolver('example.org'))
+        return first, second, calls.count(target)
+
+    def test_verified_negative_with_soa_ttl_or_minimum_zero_is_not_cached(self):
+        for kind in ('PTR', 'SRV', 'TXT'):
+            for owner_ttl, minimum in ((0, 30), (300, 0)):
+                with self.subTest(kind=kind, soa_ttl=owner_ttl, minimum=minimum):
+                    first, second, asked = self.through_dnspython(owner_ttl, minimum, kind)
+                    self.assertEqual(asked, 2)
+                    if kind == 'PTR':
+                        self.assertEqual((second['stations'], second['enrolled']), ([], []))
+                    else:
+                        self.assertEqual([(e['station'], e['ttl']) for e in second['enrolled']], [('cael', 0)])
+
+    def test_control_verified_negative_with_nonzero_ttl_is_cached(self):
+        for kind in ('PTR', 'SRV'):
+            with self.subTest(kind=kind):
+                first, second, asked = self.through_dnspython(300, 17, kind)
+                self.assertEqual(asked, 1)
+                if kind == 'SRV':
+                    self.assertEqual(second['enrolled'][0]['ttl'], 17)
+
+
 try:
     import dns.message as _dns_message  # noqa: F401  (optional; CI installs no dnspython)
     HAVE_DNSPYTHON = True

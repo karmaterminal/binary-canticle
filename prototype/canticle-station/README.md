@@ -50,8 +50,10 @@ It requires separately installed `dnspython`; the station runtime dependency and
 protocol are unchanged. The command never connects to an advertised endpoint, writes DNS,
 or alters listener/static fallback state. It ignores out-of-zone instances and SRV targets;
 limits instances to 32, records/endpoints to 8 each, public names to 32 per station, and
-cache entries to 128; TTLs are clamped to 1–300 s, with empty answers cached for at most
-60 s. The cache lives for the `Browser` object's lifetime (the one-shot CLI exits after one
+cache entries to 128; TTLs are capped at 300 s, and empty answers at 60 s (a verified negative
+answer's TTL is the smaller of the SOA's TTL and minimum, RFC 2308 §5). The caps only lower a TTL:
+a TTL of 0 stays 0, so that answer is not cached and a row resting on it reports `ttl` 0, as in
+OpenClaw's `canticle_discover` (#224). The cache lives for the `Browser` object's lifetime (the one-shot CLI exits after one
 browse). `sid`, `k`, and `streams` discrepancies are reported as mismatches, not trusted.
 Only an unrevoked, uniquely named local manifest entry with explicit `public_streams` is
 included; TXT never adds a stream.
@@ -1232,6 +1234,9 @@ CI (`.github/workflows/tests.yml`, job `station-tests`) runs the same suite from
 - `test_dns_browse.py` covers the DNS-SD browse and `dns-find` through an injected resolver:
   - browse: the public catalog only, `sid`, `k` and `streams` mismatches, repeated, oversized and mixed-case
     TXT keys, TTLs and the negative cache, the instance cap, and out-of-zone instances and SRV targets;
+  - TTL 0 (#217): a positive PTR, SRV or TXT answer with TTL 0, and a verified negative whose SOA TTL or
+    minimum is 0 (through the real `DnsPythonResolver`), is asked again on the next browse and reports `ttl`
+    0; nonzero TTLs are still cached until they expire, and the caps only lower a TTL;
   - enrolled is not registered (#217), for browse and find alike: PTR, SRV and a valid TXT is registered; a
     PTR alone, an SRV or a TXT alone, a `sid` or `k` of another key, a missing `sid`, `txtvers` or `streams`,
     a malformed TXT, the pre-§13.2 record shape and an SRV with no in-zone locator are each enrolled with

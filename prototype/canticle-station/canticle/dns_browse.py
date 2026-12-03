@@ -238,11 +238,14 @@ class Browser:
         if not isinstance(answer, Answer):
             raise ValueError("resolver must return Answer")
         records = answer.records[:MAX_RECORDS] if kind != "PTR" else answer.records[:MAX_INSTANCES + 1]
-        ttl = max(1, min(MAX_TTL, int(answer.ttl if records else min(answer.ttl, NEGATIVE_TTL))))
+        # The caps only lower a TTL. 0 stays 0 ("don't cache", RFC 1035 §3.2.1; for a negative answer the
+        # resolver gives min(SOA TTL, SOA minimum), RFC 2308 §5), and such an answer is not cached.
+        ttl = max(0, min(MAX_TTL if records else NEGATIVE_TTL, int(answer.ttl)))
         result = Answer(tuple(records), ttl)
-        if len(self.cache) >= MAX_CACHE:
-            self.cache.pop(next(iter(self.cache)))
-        self.cache[key] = (now + ttl, result)
+        if ttl > 0:
+            if len(self.cache) >= MAX_CACHE:
+                self.cache.pop(next(iter(self.cache)))
+            self.cache[key] = (now + ttl, result)
         return result
 
     def _candidates(self):
