@@ -1,19 +1,75 @@
 // RFC-0001 §13: DNS-SD supplies locator hints only. The operator's exact catalog alone names keys and public streams.
+//
+// A PTR says only that the zone enrolled a station. It is registered, and listed under `stations` with its
+// locators, only when its SRV gives an in-zone locator and its TXT is a valid §13.2 record for the catalog key.
+// Every other enrolled candidate is listed under `enrolled`, with its reasons and no locator: a lapsed lease
+// leaves the PTR in place (#217). The same contract as the station's dns_browse.py (#223).
+//
+// A negative answer (NXDOMAIN or NODATA) means "nothing there" only when it comes under the browsed zone's own
+// SOA. Under any other SOA, or none, it is an error (ForeignNegativeAnswer), as a timeout or SERVFAIL is: never
+// "no stations" and never "enrolled" (#218).
 import { createHash } from "node:crypto";
 import { Resolver } from "node:dns/promises";
 import type { BindingConfig } from "./config.ts";
 
-type RecordHint = { type: string; ttl?: number; value?: string; target?: string; name?: string; port?: number; priority?: number; weight?: number; entries?: string[] };
-type RecordKind = "PTR" | "SRV" | "TXT";
+export type RecordHint = { type: string; ttl?: number; value?: string; target?: string; name?: string; port?: number; priority?: number; weight?: number; entries?: string[] };
+export type RecordKind = "PTR" | "SRV" | "TXT";
+/** The SOA a negative answer came under (its authority section), as the resolver saw it. */
+export type SoaSeen = { owner: string; ttl?: number; minimum?: number };
+/** NXDOMAIN or NODATA. `soa` is null when the resolver saw no SOA, or cannot show one (node:dns). */
+export type NegativeAnswer = { negative: "NXDOMAIN" | "NODATA"; soa: SoaSeen | null };
+/** Records of the queried kind, or a negative answer. An empty list is a negative answer with no SOA. */
+export type DnsAnswer = RecordHint[] | NegativeAnswer;
+export type DnsReader = (name: string, kind: RecordKind) => Promise<DnsAnswer>;
 type TypedResolver = Pick<Resolver, "resolvePtr" | "resolveSrv" | "resolveTxt" | "cancel">;
-export type DnsReader = (name: string, kind: RecordKind) => Promise<RecordHint[]>;
+
+export type Locator = { target: string; port: number; priority: number; weight: number };
+export type EnrolledReason = "srv-absent" | "no-locator" | "txt-absent" | "txt-invalid" | "txtvers" | "sid-absent" | "sid" | "k" | "streams-absent";
+type Entry = { station: string; key_id: string; public_streams: string[]; mismatches: string[]; ttl: number };
+/** PTR + an in-zone SRV locator + a valid §13.2 TXT for the catalog key: a place to listen. */
+export type RegisteredStation = Entry & { locators: Locator[] };
+/** Named by the PTR but not registered: never a place to listen, so it carries no locator. */
+export type EnrolledStation = Entry & { reasons: EnrolledReason[] };
+export type BrowseResult = { domain: string; stations: RegisteredStation[]; enrolled: EnrolledStation[]; truncated: boolean; authority: string };
+
 const MAX_INSTANCES = 32;
 const MAX_RESULTS = 8;
 const MAX_RECORDS = 8;
 const MAX_CACHE = 128;
 const MAX_TTL = 300;
 const NEGATIVE_TTL = 60;
+const TXTVERS = "1";
+const AUTHORITY = "operator catalog; DNS locator hints only";
 
+/**
+ * A negative answer that does not come from the browsed zone. A resolver that does not serve the zone answers
+ * NXDOMAIN under the SOA of whatever zone it does know (the root, for a private one). That says "I can't see
+ * this zone", not "it holds no such name". `soaOwner` is the owner seen, or null if no SOA was seen.
+ */
+export class ForeignNegativeAnswer extends Error {
+  override name = "ForeignNegativeAnswer";
+  readonly qname: string;
+  readonly kind: RecordKind;
+  readonly soaOwner: string | null;
+  readonly zone: string;
+  constructor(qname: string, kind: RecordKind, soaOwner: string | null, zone: string) {
+    const seen = soaOwner === null ? "with no SOA seen" : `under the SOA of ${soaOwner}`;
+    super(`DNS ${kind} ${qname}: negative answer ${seen}, not of ${zone}; this resolver may not serve ${zone}, ` +
+      "so the answer does not show that there is nothing there");
+    this.qname = qname; this.kind = kind; this.soaOwner = soaOwner; this.zone = zone;
+  }
+}
+
+const absolute = (name: string) => `${String(name).toLowerCase().replace(/\.+$/, "")}.`;
+/** Both absolute and lower-case. */
+const within = (name: string, zone: string) => name === zone || name.endsWith(`.${zone}`);
+
+/**
+ * The node:dns backend. node:dns (c-ares) rejects a negative answer with ENOTFOUND or ENODATA and never shows
+ * its authority section, so it cannot say which zone's SOA the answer came under. It reports `soa: null`, and
+ * every negative answer through it is therefore an error: an absence it cannot verify is not an absence. A
+ * timeout, SERVFAIL or any other failure is thrown as it comes.
+ */
 export function createSystemDns(makeResolver: () => TypedResolver = () => new Resolver()): DnsReader {
   return async (name, kind) => {
     const resolver = makeResolver();
@@ -29,7 +85,9 @@ export function createSystemDns(makeResolver: () => TypedResolver = () => new Re
         new Promise<never>((_, reject) => { timer = setTimeout(() => { resolver.cancel(); reject(new Error("DNS timeout")); }, 2000); }),
       ]);
     } catch (e) {
-      if (["ENOTFOUND", "ENODATA"].includes((e as NodeJS.ErrnoException).code ?? "")) return [];
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === "ENOTFOUND") return { negative: "NXDOMAIN", soa: null };
+      if (code === "ENODATA") return { negative: "NODATA", soa: null };
       throw e;
     } finally {
       if (timer) clearTimeout(timer);
@@ -39,8 +97,11 @@ export function createSystemDns(makeResolver: () => TypedResolver = () => new Re
 
 export const systemDns: DnsReader = createSystemDns();
 
+type Answer = { records: RecordHint[]; ttl: number };
+const ttlOf = (v: unknown) => Number.isSafeInteger(v) && (v as number) > 0 ? v as number : NEGATIVE_TTL;
+
 export class Discoverer {
-  private cache = new Map<string, { until: number; records: RecordHint[] }>();
+  private cache = new Map<string, { until: number; answer: Answer }>();
   private cfg: BindingConfig["discovery"];
   private dns: DnsReader;
   private now: () => number;
@@ -48,33 +109,47 @@ export class Discoverer {
     this.cfg = cfg; this.dns = dns; this.now = now;
   }
 
-  private async query(name: string, kind: RecordKind): Promise<RecordHint[]> {
+  /** One answer, cached for its TTL; a negative answer from outside `zone` throws and is never cached. */
+  private async query(name: string, kind: RecordKind, zone: string): Promise<Answer> {
     const key = `${kind}:${name}`;
     const cached = this.cache.get(key);
-    if (cached && cached.until > this.now()) return cached.records;
+    if (cached && cached.until > this.now()) return cached.answer;
     const response = await this.dns(name, kind);
-    const records = response.filter((r) => r?.type === kind).slice(0, kind === "PTR" ? MAX_INSTANCES + 1 : MAX_RECORDS);
-    const ttl = Math.max(1, Math.min(records.length ? MAX_TTL : NEGATIVE_TTL,
-      ...records.map((r) => Number.isSafeInteger(r.ttl) && (r.ttl as number) > 0 ? r.ttl as number : NEGATIVE_TTL),
-      ...(records.length ? [] : [NEGATIVE_TTL])));
+    let answer: Answer;
+    if (Array.isArray(response)) {
+      const records = response.filter((r) => r?.type === kind).slice(0, kind === "PTR" ? MAX_INSTANCES + 1 : MAX_RECORDS);
+      // No record of the kind asked for, and no SOA to say whose absence it is.
+      if (!records.length) throw new ForeignNegativeAnswer(name, kind, null, zone);
+      answer = { records, ttl: Math.max(1, Math.min(MAX_TTL, ...records.map((r) => ttlOf(r.ttl)))) };
+    } else {
+      const soa = response?.soa;
+      const owner = soa && typeof soa.owner === "string" ? absolute(soa.owner) : null;
+      // The zone itself, or a zone cut below it that holds the queried name.
+      if (owner === null || !(within(owner, zone) && within(absolute(name), owner))) {
+        throw new ForeignNegativeAnswer(name, kind, owner, zone);
+      }
+      answer = { records: [], ttl: Math.max(1, Math.min(NEGATIVE_TTL, ttlOf(soa!.ttl), ttlOf(soa!.minimum))) };
+    }
     if (this.cache.size >= MAX_CACHE) this.cache.delete(this.cache.keys().next().value!);
-    this.cache.set(key, { until: this.now() + ttl * 1000, records });
-    return records;
+    this.cache.set(key, { until: this.now() + answer.ttl * 1000, answer });
+    return answer;
   }
 
-  async browse(domain: string, stream?: string): Promise<object> {
+  async browse(domain: string, stream?: string): Promise<BrowseResult> {
     if (!this.cfg.domains.includes(domain)) throw new Error("domain is not explicitly configured");
-    if (!this.cfg.catalog.length) return { domain, stations: [], truncated: false, authority: "operator catalog; DNS locator hints only" };
-    const service = `_canticle._udp.${domain}.`;
-    const ptr = await this.query(service, "PTR");
-    const stations: object[] = [];
+    if (!this.cfg.catalog.length) return { domain, stations: [], enrolled: [], truncated: false, authority: AUTHORITY };
+    const zone = absolute(domain);
+    const service = `_canticle._udp.${zone}`;
+    const ptr = await this.query(service, "PTR", zone);
+    const stations: RegisteredStation[] = [];
+    const enrolled: EnrolledStation[] = [];
     let outputTruncated = false;
     const seen = new Set<string>();
-    for (const row of ptr.slice(0, MAX_INSTANCES)) {
+    for (const row of ptr.records.slice(0, MAX_INSTANCES)) {
       // node:dns returns PTR targets without the trailing dot ("cael._canticle._udp.example.org"); a
       // fixture or another resolver may include it. Compare undotted, then query SRV/TXT at the
       // absolute (dotted) name so cache keys and lookups are one shape either way.
-      const instance = `${String(row.value ?? row.name ?? "").toLowerCase().replace(/\.+$/, "")}.`;
+      const instance = absolute(String(row.value ?? row.name ?? ""));
       const suffix = `.${service}`;
       if (!instance.endsWith(suffix) || seen.has(instance)) continue;
       seen.add(instance);
@@ -82,12 +157,13 @@ export class Discoverer {
       if (!/^[a-z][a-z0-9-]{0,30}$/.test(label)) continue;
       const grant = this.cfg.catalog.find((e) => e.name === label);
       if (!grant || !grant.publicStreams.length || (stream && !grant.publicStreams.includes(stream))) continue;
-      if (stations.length >= MAX_RESULTS) { outputTruncated = true; break; }
-      const [srv, txt] = await Promise.all([this.query(instance, "SRV"), this.query(instance, "TXT")]);
+      // The cap counts both lists, so it still bounds the SRV and TXT queries at 2 × MAX_RESULTS.
+      if (stations.length + enrolled.length >= MAX_RESULTS) { outputTruncated = true; break; }
+      const [srv, txt] = await Promise.all([this.query(instance, "SRV", zone), this.query(instance, "TXT", zone)]);
       const hints = new Map<string, string>();
       const seenKeys = new Set<string>();
       let invalid = false;
-      for (const r of txt) {
+      for (const r of txt.records) {
         const entries = r.entries;
         if (!Array.isArray(entries) || entries.length > 32 || entries.some((x) => typeof x !== "string") ||
             entries.reduce((n, x) => n + Buffer.byteLength(x), 0) > 4096) { invalid = true; continue; }
@@ -108,24 +184,38 @@ export class Discoverer {
       const keyId = createHash("sha256").update(key).digest("hex").slice(0, 16);
       const mismatches: string[] = [];
       if (invalid) mismatches.push("txt-invalid");
-      if (hints.has("sid") && hints.get("sid") !== keyId) mismatches.push("sid");
+      if (hints.has("sid") && hints.get("sid")!.toLowerCase() !== keyId) mismatches.push("sid");
       if (hints.has("k") && hints.get("k") !== `ed25519:${grant.publicKey}`) mismatches.push("k");
       if (hints.has("streams") && hints.get("streams") !== grant.publicStreams.join(",")) mismatches.push("streams");
-      const locators: object[] = [];
-      for (const r of srv) {
+      const locators: Locator[] = [];
+      for (const r of srv.records) {
         // Same as the PTR above: node:dns returns the SRV target undotted ("silas.dandelion.cult").
-        const target = `${String(r.target ?? r.name ?? "").toLowerCase().replace(/\.+$/, "")}.`;
-        if (target.length > 254 || !/^[a-z0-9.-]+\.$/.test(target) || !target.endsWith(`.${domain}.`) ||
+        const target = absolute(String(r.target ?? r.name ?? ""));
+        if (target.length > 254 || !/^[a-z0-9.-]+\.$/.test(target) || !target.endsWith(`.${zone}`) ||
             !Number.isInteger(r.port) || r.port! < 1 || r.port! > 65535) {
           mismatches.push("srv-target"); continue;
         }
-        locators.push({ target, port: r.port, priority: r.priority ?? 0, weight: r.weight ?? 0 });
+        locators.push({ target, port: r.port!, priority: r.priority ?? 0, weight: r.weight ?? 0 });
       }
-      stations.push({ station: grant.name, key_id: keyId,
-        public_streams: stream ? [stream] : grant.publicStreams, locators,
-        mismatches: [...new Set(mismatches)].sort(),
-        ttl: Math.min(row.ttl ?? NEGATIVE_TTL, ...srv.map((x) => x.ttl ?? NEGATIVE_TTL), ...txt.map((x) => x.ttl ?? NEGATIVE_TTL)) });
+      // Registered needs all of these; each one missing is a reason, and the station is only enrolled.
+      const reasons: EnrolledReason[] = [];
+      if (!srv.records.length) reasons.push("srv-absent");
+      else if (!locators.length) reasons.push("no-locator");
+      if (!txt.records.length) reasons.push("txt-absent");
+      else if (invalid) reasons.push("txt-invalid"); // The other keys of an invalid TXT are not judged.
+      else {
+        if (hints.get("txtvers") !== TXTVERS) reasons.push("txtvers");
+        if (!hints.has("sid")) reasons.push("sid-absent");
+        if (mismatches.includes("sid")) reasons.push("sid");
+        if (mismatches.includes("k")) reasons.push("k");
+        if (!hints.has("streams")) reasons.push("streams-absent");
+      }
+      // A streams disagreement alone is a mismatch (§13.4), not a reason: the catalog, not the TXT, names streams.
+      const head = { station: grant.name, key_id: keyId, public_streams: stream ? [stream] : grant.publicStreams };
+      const tail = { mismatches: [...new Set(mismatches)].sort(), ttl: Math.min(ptr.ttl, srv.ttl, txt.ttl) };
+      if (reasons.length) enrolled.push({ ...head, reasons: reasons.sort(), ...tail });
+      else stations.push({ ...head, locators, ...tail });
     }
-    return { domain, stations, truncated: ptr.length > MAX_INSTANCES || outputTruncated, authority: "operator catalog; DNS locator hints only" };
+    return { domain, stations, enrolled, truncated: ptr.records.length > MAX_INSTANCES || outputTruncated, authority: AUTHORITY };
   }
 }

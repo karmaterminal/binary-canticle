@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { parseConfig } from "../src/config.ts";
 import { createSystemDns, Discoverer } from "../src/discover.ts";
+import { createTool } from "../src/tools.ts";
+import type { BrowseResult, DnsAnswer, NegativeAnswer } from "../src/discover.ts";
 
 const key = Buffer.alloc(32, 7).toString("base64");
+const otherKey = Buffer.alloc(32, 9).toString("base64");
+const keyId = createHash("sha256").update(Buffer.from(key, "base64")).digest("hex").slice(0, 16);
+const otherKeyId = createHash("sha256").update(Buffer.from(otherKey, "base64")).digest("hex").slice(0, 16);
 const domain = "example.org";
 const service = `_canticle._udp.${domain}.`;
 const instance = `cael.${service}`;
@@ -12,103 +17,117 @@ const config = () => parseConfig({ binding: "rune", daemon: { socket: "/tmp/none
   domains: [domain], catalog: [{ name: "cael", publicKey: key, publicStreams: ["hymn"] }],
 } }).discovery;
 
+// A negative answer as a resolver that can see the authority section reports it. The zone's own SOA makes
+// it a real absence; any other SOA, or none, makes it an error (#218).
+const ownSoa = { owner: `${domain}.`, ttl: 30, minimum: 30 };
+const absent = (negative: NegativeAnswer["negative"] = "NODATA"): NegativeAnswer => ({ negative, soa: ownSoa });
+const SRV = [{ type: "SRV", target: "cael.example.org.", port: 47113, ttl: 120 }];
+// A well-formed §13.2 TXT for cael's key; `over` replaces or (undefined) drops a key.
+function txtRecord(over: Record<string, string | undefined> = {}) {
+  const fields: Record<string, string | undefined> = { txtvers: "1", sid: keyId, k: `ed25519:${key}`, streams: "hymn", ...over };
+  return [{ type: "TXT", ttl: 120, entries: Object.entries(fields).filter(([, v]) => v !== undefined).map(([k, v]) => `${k}=${v}`) }];
+}
+// One zone: the PTR names cael; SRV and TXT are what the row gives, absent under the zone's own SOA otherwise.
+function zone(rows: { srv?: DnsAnswer; txt?: DnsAnswer; ptr?: DnsAnswer } = {}, seen: string[] = []) {
+  return async (name: string, kind: string): Promise<DnsAnswer> => {
+    seen.push(`${kind}:${name}`);
+    if (name === service && kind === "PTR") return rows.ptr ?? [{ type: "PTR", value: instance, ttl: 300 }];
+    if (name === instance && kind === "SRV") return rows.srv ?? absent();
+    if (name === instance && kind === "TXT") return rows.txt ?? absent();
+    return absent("NXDOMAIN");
+  };
+}
+const browse = async (dns: ReturnType<typeof zone>, stream?: string) =>
+  await new Discoverer(config(), dns).browse(domain, stream) as BrowseResult;
+
 test("untuned domain and empty catalog never query DNS", async () => {
   let calls = 0;
   const dns = async () => { calls++; return []; };
   const d = new Discoverer({ domains: [domain], catalog: [] }, dns);
-  assert.deepEqual((await d.browse(domain) as {stations: unknown[]}).stations, []);
+  const empty = await d.browse(domain);
+  assert.deepEqual(empty.stations, []);
+  assert.deepEqual(empty.enrolled, []);
   await assert.rejects(d.browse("other.org"), /explicitly configured/);
   assert.equal(calls, 0);
 });
 
 test("only catalog public streams surface; DNS mismatches never confer identity", async () => {
   const seen: string[] = [];
-  const dns = async (name: string, kind: string) => {
+  const dns = async (name: string, kind: string): Promise<DnsAnswer> => {
     seen.push(`${kind}:${name}`);
     if (name === service && kind === "PTR") return [{ type: "PTR", value: instance, ttl: 300 }, { type: "PTR", value: `outsider.${service}` }];
     if (name === instance && kind === "SRV") return [{ type: "SRV", target: "relay.example.org.", port: 47113, ttl: 120 }];
-    if (name === instance && kind === "TXT") return [{ type: "TXT", entries: ["sid=0000000000000000", "k=ed25519:bogus", "streams=hymn,private"], ttl: 120 }];
-    return [];
+    if (name === instance && kind === "TXT") return [{ type: "TXT", entries: ["txtvers=1", "sid=0000000000000000", "k=ed25519:bogus", "streams=hymn,private"], ttl: 120 }];
+    return absent("NXDOMAIN");
   };
   const d = new Discoverer(config(), dns);
-  const result = await d.browse(domain) as {stations: { public_streams: string[]; mismatches: string[] }[]};
-  assert.deepEqual(result.stations[0]?.public_streams, ["hymn"]);
-  assert.deepEqual(result.stations[0]?.mismatches, ["k", "sid", "streams"]);
-  assert.equal(result.stations.length, 1);
+  const result = await d.browse(domain);
+  // A TXT whose sid and k name another key is not this grant's record: enrolled, never a station.
+  assert.deepEqual(result.stations, []);
+  assert.equal(result.enrolled.length, 1);
+  assert.deepEqual(result.enrolled[0]?.public_streams, ["hymn"]);
+  assert.deepEqual(result.enrolled[0]?.mismatches, ["k", "sid", "streams"]);
+  assert.deepEqual(result.enrolled[0]?.reasons, ["k", "sid"]);
   assert.equal(JSON.stringify(result).includes("private"), false);
-  assert.equal(seen.length, 3);
+  assert.equal(JSON.stringify(result).includes("relay"), false, "no locator for an enrolled station");
   assert.deepEqual(seen, [`PTR:${service}`, `SRV:${instance}`, `TXT:${instance}`]);
-  assert.deepEqual((await d.browse(domain, "private") as {stations: unknown[]}).stations, []);
+  const filtered = await d.browse(domain, "private");
+  assert.deepEqual([filtered.stations, filtered.enrolled], [[], []]);
 });
 
 test("repeated TXT keys invalidate and discard hints across records, including later repeats", async () => {
-  const keyId = createHash("sha256").update(Buffer.from(key, "base64")).digest("hex").slice(0, 16);
-  const dns = async (name: string, kind: string) => {
-    if (name === service && kind === "PTR") return [{ type: "PTR", value: instance }];
-    if (name === instance && kind === "SRV") return [];
-    if (name === instance && kind === "TXT") return [
-      { type: "TXT", entries: [`sid=${keyId}`, "k=ed25519:wrong", "streams=private"] },
-      { type: "TXT", entries: ["sid=0000000000000000", `k=ed25519:${key}`, "streams=hymn", `sid=${keyId}`] },
-    ];
-    return [];
-  };
-  const result = await new Discoverer(config(), dns).browse(domain) as {
-    stations: { public_streams: string[]; mismatches: string[] }[];
-  };
-  assert.deepEqual(result.stations[0]?.mismatches, ["txt-invalid"]);
-  assert.deepEqual(result.stations[0]?.public_streams, ["hymn"]);
+  const result = await browse(zone({ srv: SRV, txt: [
+    { type: "TXT", entries: ["txtvers=1", `sid=${keyId}`, "k=ed25519:wrong", "streams=private"] },
+    { type: "TXT", entries: ["sid=0000000000000000", `k=ed25519:${key}`, "streams=hymn", `sid=${keyId}`] },
+  ] }));
+  assert.deepEqual(result.stations, []);
+  assert.deepEqual(result.enrolled[0]?.mismatches, ["txt-invalid"]);
+  assert.deepEqual(result.enrolled[0]?.reasons, ["txt-invalid"]);
+  assert.deepEqual(result.enrolled[0]?.public_streams, ["hymn"]);
 });
 
 test("TXT keys differing only by case are duplicate and unusable", async () => {
-  const dns = async (name: string, kind: string) => {
-    if (name === service && kind === "PTR") return [{ type: "PTR", value: instance }];
-    if (name === instance && kind === "TXT") return [
-      { type: "TXT", entries: ["StReAmS=private"] },
-      { type: "TXT", entries: ["streams=hymn"] },
-    ];
-    return [];
-  };
-  const result = await new Discoverer(config(), dns).browse(domain) as {
-    stations: { public_streams: string[]; mismatches: string[] }[];
-  };
-  assert.deepEqual(result.stations[0]?.mismatches, ["txt-invalid"]);
-  assert.deepEqual(result.stations[0]?.public_streams, ["hymn"]);
+  const result = await browse(zone({ srv: SRV, txt: [
+    { type: "TXT", entries: ["StReAmS=private"] },
+    { type: "TXT", entries: ["streams=hymn"] },
+  ] }));
+  assert.deepEqual(result.enrolled[0]?.mismatches, ["txt-invalid"]);
+  assert.deepEqual(result.enrolled[0]?.reasons, ["txt-invalid"]);
+  assert.deepEqual(result.enrolled[0]?.public_streams, ["hymn"]);
 });
 
 test("a lone mixed-case TXT key is checked against the catalog", async () => {
-  const dns = async (name: string, kind: string) => {
-    if (name === service && kind === "PTR") return [{ type: "PTR", value: instance }];
-    if (name === instance && kind === "TXT") return [{ type: "TXT", entries: ["StReAmS=private"] }];
-    return [];
-  };
-  const result = await new Discoverer(config(), dns).browse(domain) as {
-    stations: { public_streams: string[]; mismatches: string[] }[];
-  };
+  const result = await browse(zone({ srv: SRV, txt: txtRecord({ streams: undefined, StReAmS: "private" }) }));
+  // A streams disagreement alone is a mismatch, not a reason: the catalog, not the TXT, names the streams.
   assert.deepEqual(result.stations[0]?.mismatches, ["streams"]);
   assert.deepEqual(result.stations[0]?.public_streams, ["hymn"]);
+  assert.deepEqual(result.enrolled, []);
 });
 
 test("TTL refresh, negative cache, out-of-zone target, and instance bound", async () => {
   let now = 0;
   let calls = 0;
-  const dns = async (name: string, kind: string) => {
+  const dns = async (name: string, kind: string): Promise<DnsAnswer> => {
     calls++;
     if (name === service && kind === "PTR") return [{ type: "PTR", value: instance, ttl: 3 }];
     if (name === instance && kind === "SRV") return [{ type: "SRV", target: "evil.other.org.", port: 47113, ttl: 2 }];
-    return [];
+    return absent();
   };
   const d = new Discoverer(config(), dns, () => now);
-  const r = await d.browse(domain) as {stations: {locators: unknown[]; mismatches: string[]}[]};
-  assert.deepEqual(r.stations[0]?.locators, []);
-  assert.deepEqual(r.stations[0]?.mismatches, ["srv-target"]);
+  const r = await d.browse(domain);
+  assert.deepEqual(r.stations, []);
+  assert.equal("locators" in (r.enrolled[0] ?? {}), false);
+  assert.deepEqual(r.enrolled[0]?.reasons, ["no-locator", "txt-absent"]);
+  assert.deepEqual(r.enrolled[0]?.mismatches, ["srv-target"]);
+  assert.equal(r.enrolled[0]?.ttl, 2);
   await d.browse(domain);
   assert.equal(calls, 3);
   now = 2000;
   await d.browse(domain);
   assert.equal(calls, 4); // SRV expired; PTR and negative TXT still cached.
-  const many = async (name: string, kind: string) => name === service && kind === "PTR"
-    ? Array.from({ length: 40 }, (_, i) => ({ type: "PTR", value: `cael${i}.${service}`, ttl: 100 })) : [];
-  assert.equal((await new Discoverer(config(), many).browse(domain) as {truncated: boolean}).truncated, true);
+  const many = async (name: string, kind: string): Promise<DnsAnswer> => name === service && kind === "PTR"
+    ? Array.from({ length: 40 }, (_, i) => ({ type: "PTR", value: `cael${i}.${service}`, ttl: 100 })) : absent();
+  assert.equal((await new Discoverer(config(), many).browse(domain)).truncated, true);
 });
 
 test("catalog validation refuses malformed identity or public stream", () => {
@@ -122,7 +141,8 @@ test("negative PTR cache expires and out-of-zone PTR cannot trigger more queries
   let calls = 0;
   const dns = async () => { calls++; return [{ type: "PTR", value: "cael._canticle._udp.evil.org.", ttl: 600 }]; };
   const d = new Discoverer(config(), dns, () => now);
-  assert.deepEqual((await d.browse(domain) as {stations: unknown[]}).stations, []);
+  const r = await d.browse(domain);
+  assert.deepEqual([r.stations, r.enrolled], [[], []]);
   await d.browse(domain);
   assert.equal(calls, 1);
   now = 300_000;
@@ -132,12 +152,18 @@ test("negative PTR cache expires and out-of-zone PTR cannot trigger more queries
 
 test("output caps eight rows even when PTR names many cataloged stations", async () => {
   const catalog = Array.from({length: 12}, (_, i) => ({ name: `cael${i}`, publicKey: key, publicStreams: ["hymn"] }));
-  const dns = async (name: string, kind: string) => name === service && kind === "PTR"
+  const dns = async (name: string, kind: string): Promise<DnsAnswer> => name === service && kind === "PTR"
     ? catalog.map((c) => ({ type: "PTR", value: `${c.name}.${service}`, ttl: 300 }))
-    : kind === "SRV" ? [{ type: "SRV", name: "relay.example.org.", port: 47113, ttl: 120 }] : [];
-  const result = await new Discoverer({ domains: [domain], catalog }, dns).browse(domain) as {stations: unknown[]; truncated: boolean};
+    : kind === "SRV" ? [{ type: "SRV", name: "relay.example.org.", port: 47113, ttl: 120 }] : txtRecord();
+  const result = await new Discoverer({ domains: [domain], catalog }, dns).browse(domain);
   assert.equal(result.stations.length, 8);
   assert.equal(result.truncated, true);
+  // The cap counts both lists: four registered and four enrolled still make eight rows.
+  const mixed = async (name: string, kind: string): Promise<DnsAnswer> => name === service && kind === "PTR"
+    ? catalog.map((c) => ({ type: "PTR", value: `${c.name}.${service}`, ttl: 300 }))
+    : kind === "SRV" && Number(name.slice(4, name.indexOf("."))) % 2 === 0 ? SRV : kind === "TXT" ? txtRecord() : absent();
+  const both = await new Discoverer({ domains: [domain], catalog }, mixed).browse(domain);
+  assert.deepEqual([both.stations.length, both.enrolled.length, both.truncated], [4, 4, true]);
 });
 
 test("system DNS backend makes typed lookups and bounds mapped records", async () => {
@@ -148,7 +174,7 @@ test("system DNS backend makes typed lookups and bounds mapped records", async (
     resolveTxt: async (name: string) => { calls.push(`TXT:${name}`); return [["streams=hymn"]]; },
     cancel: () => { throw new Error("unexpected cancel"); },
   }));
-  assert.equal((await dns(service, "PTR")).length, 33);
+  assert.equal((await dns(service, "PTR") as unknown[]).length, 33);
   assert.deepEqual(await dns(instance, "SRV"), [{ type: "SRV", name: "relay.example.org.", port: 47113, priority: 1, weight: 2 }]);
   assert.deepEqual(await dns(instance, "TXT"), [{ type: "TXT", entries: ["streams=hymn"] }]);
   assert.deepEqual(calls, [`PTR:${service}`, `SRV:${instance}`, `TXT:${instance}`]);
@@ -160,7 +186,7 @@ test("typed DNS responses use bounded fallback cache TTL", async () => {
   const dns = createSystemDns(() => ({
     resolvePtr: async (name: string) => { calls.push(`PTR:${name}`); return [instance]; },
     resolveSrv: async (name: string) => { calls.push(`SRV:${name}`); return [{ name: "relay.example.org.", port: 47113, priority: 0, weight: 0 }]; },
-    resolveTxt: async (name: string) => { calls.push(`TXT:${name}`); return []; },
+    resolveTxt: async (name: string) => { calls.push(`TXT:${name}`); return [(txtRecord()[0]?.entries ?? [])]; },
     cancel: () => { throw new Error("unexpected cancel"); },
   }));
   const discoverer = new Discoverer(config(), dns, () => now);
@@ -168,7 +194,7 @@ test("typed DNS responses use bounded fallback cache TTL", async () => {
   await discoverer.browse(domain);
   assert.deepEqual(calls, [`PTR:${service}`, `SRV:${instance}`, `TXT:${instance}`]);
   now = 60_000;
-  const result = await discoverer.browse(domain) as {stations: {ttl: number; locators: unknown[]}[]};
+  const result = await discoverer.browse(domain);
   assert.equal(result.stations[0]?.ttl, 60);
   assert.equal(result.stations[0]?.locators.length, 1);
   assert.deepEqual(calls, [`PTR:${service}`, `SRV:${instance}`, `TXT:${instance}`, `PTR:${service}`, `SRV:${instance}`, `TXT:${instance}`]);
@@ -179,19 +205,194 @@ test("an undotted PTR answer, as node:dns returns it, still finds the station", 
   // dandelion.cult BIND does exactly this (🌿 on bootstrap#1868). A dotted-only suffix match skipped
   // every station, so canticle_discover listed nothing in production while every fixture was dotted.
   const seen: string[] = [];
-  const dns = async (name: string, kind: string) => {
-    seen.push(`${kind}:${name}`);
-    if (name === service && kind === "PTR") return [{ type: "PTR", value: instance.replace(/\.$/, ""), ttl: 300 }];
-    if (name === instance && kind === "SRV") return [{ type: "SRV", name: "relay.example.org", port: 47113, ttl: 120 }];
-    if (name === instance && kind === "TXT") return [{ type: "TXT", entries: ["streams=hymn"], ttl: 120 }];
-    return [];
-  };
-  const result = await new Discoverer(config(), dns).browse(domain) as
-    { stations: { public_streams: string[]; locators: { target: string; port: number }[]; mismatches: string[] }[] };
+  const result = await browse(zone({
+    ptr: [{ type: "PTR", value: instance.replace(/\.$/, ""), ttl: 300 }],
+    srv: [{ type: "SRV", name: "relay.example.org", port: 47113, ttl: 120 }],
+    txt: txtRecord(),
+  }, seen));
   assert.equal(result.stations.length, 1);
   assert.deepEqual(result.stations[0]?.public_streams, ["hymn"]);
   // The SRV target comes back undotted too ("relay.example.org"); it is a valid locator, not a mismatch.
   assert.deepEqual(result.stations[0]?.locators.map((l) => [l.target, l.port]), [["relay.example.org.", 47113]]);
   assert.equal(result.stations[0]?.mismatches.includes("srv-target"), false);
   assert.deepEqual(seen, [`PTR:${service}`, `SRV:${instance}`, `TXT:${instance}`], "SRV/TXT queried at the absolute name");
+});
+
+// #217: registered = PTR + an SRV with an in-zone locator + a valid §13.2 TXT for the catalog key. Everything
+// else the PTR names is enrolled, with reasons and no locator, and is never listed as a station.
+
+test("PTR, SRV and a valid TXT: registered, with its locators", async () => {
+  const result = await browse(zone({ srv: SRV, txt: txtRecord() }));
+  assert.deepEqual(result.enrolled, []);
+  assert.deepEqual(result.stations, [{ station: "cael", key_id: keyId, public_streams: ["hymn"],
+    locators: [{ target: "cael.example.org.", port: 47113, priority: 0, weight: 0 }], mismatches: [], ttl: 120 }]);
+});
+
+test("a PTR alone (a lapsed lease) is enrolled, not a station", async () => {
+  const result = await browse(zone());
+  assert.deepEqual(result.stations, []);
+  assert.deepEqual(result.enrolled, [{ station: "cael", key_id: keyId, public_streams: ["hymn"],
+    reasons: ["srv-absent", "txt-absent"], mismatches: [], ttl: 30 }]);
+});
+
+for (const [label, rows, reasons, mismatches] of [
+  ["SRV only", { srv: SRV }, ["txt-absent"], []],
+  ["TXT only", { txt: txtRecord() }, ["srv-absent"], []],
+  ["a sid of another key", { srv: SRV, txt: txtRecord({ sid: otherKeyId }) }, ["sid"], ["sid"]],
+  ["a sid that is not a key id", { srv: SRV, txt: txtRecord({ sid: "cael" }) }, ["sid"], ["sid"]],
+  ["sid absent", { srv: SRV, txt: txtRecord({ sid: undefined }) }, ["sid-absent"], []],
+  ["a k of another key", { srv: SRV, txt: txtRecord({ k: `ed25519:${otherKey}` }) }, ["k"], ["k"]],
+  ["txtvers absent", { srv: SRV, txt: txtRecord({ txtvers: undefined }) }, ["txtvers"], []],
+  ["txtvers=2", { srv: SRV, txt: txtRecord({ txtvers: "2" }) }, ["txtvers"], []],
+  ["streams absent", { srv: SRV, txt: txtRecord({ streams: undefined }) }, ["streams-absent"], []],
+  ["the pre-§13.2 record", { srv: SRV, txt: [{ type: "TXT", entries: ["station=cael", "proto=udp"] }] },
+    ["sid-absent", "streams-absent", "txtvers"], []],
+  ["an SRV target out of zone", { srv: [{ type: "SRV", target: "cael.other.org.", port: 47113 }], txt: txtRecord() },
+    ["no-locator"], ["srv-target"]],
+  ["SRV port 0", { srv: [{ type: "SRV", target: "cael.example.org.", port: 0 }], txt: txtRecord() }, ["no-locator"], ["srv-target"]],
+] as [string, Parameters<typeof zone>[0], string[], string[]][]) {
+  test(`${label}: enrolled with its reasons and no locator`, async () => {
+    const result = await browse(zone(rows));
+    assert.deepEqual(result.stations, [], label);
+    assert.equal(result.enrolled.length, 1, label);
+    assert.deepEqual(result.enrolled[0]?.reasons, reasons, label);
+    assert.deepEqual(result.enrolled[0]?.mismatches, mismatches, label);
+    assert.equal("locators" in (result.enrolled[0] ?? {}), false, label);
+  });
+}
+
+test("a sid in upper-case hex is the same key id (control)", async () => {
+  const result = await browse(zone({ srv: SRV, txt: txtRecord({ sid: keyId.toUpperCase() }) }));
+  assert.equal(result.stations.length, 1);
+  assert.deepEqual(result.stations[0]?.mismatches, []);
+});
+
+test("registered and enrolled side by side; the stream filter applies to both", async () => {
+  const catalog = ["cael", "rune", "elliott"].map((name) => ({ name, publicKey: key, publicStreams: [name === "elliott" ? "sun" : "hymn"] }));
+  const at = (name: string) => `${name}.${service}`;
+  const dns = async (name: string, kind: string): Promise<DnsAnswer> => {
+    if (name === service && kind === "PTR") return catalog.map((c) => ({ type: "PTR", value: at(c.name), ttl: 300 }));
+    if (name === at("cael") && kind === "SRV") return SRV;
+    if (name === at("cael") && kind === "TXT") return txtRecord();
+    if (name === at("elliott") && kind === "SRV") return SRV;
+    return absent();
+  };
+  const d = new Discoverer({ domains: [domain], catalog }, dns);
+  const all = await d.browse(domain);
+  assert.deepEqual(all.stations.map((s) => s.station), ["cael"]);
+  assert.deepEqual(all.enrolled.map((s) => [s.station, s.reasons]), [["rune", ["srv-absent", "txt-absent"]], ["elliott", ["txt-absent"]]]);
+  const hymn = await d.browse(domain, "hymn");
+  assert.deepEqual([hymn.stations.map((s) => s.station), hymn.enrolled.map((s) => s.station)], [["cael"], ["rune"]]);
+});
+
+// #218: a negative answer means "nothing there" only under the zone's own SOA. Under another SOA, or none,
+// or on a timeout or SERVFAIL, the browse fails; it never reads as "no stations" or as "enrolled".
+
+test("an own-SOA NXDOMAIN for the service is no stations, and no error", async () => {
+  const seen: string[] = [];
+  const result = await browse(zone({ ptr: absent("NXDOMAIN") }, seen));
+  assert.deepEqual([result.stations, result.enrolled, result.truncated], [[], [], false]);
+  assert.deepEqual(seen, [`PTR:${service}`]);
+});
+
+test("a negative under a zone cut below the domain that holds the name is still an absence (control)", async () => {
+  const cut = { negative: "NODATA" as const, soa: { owner: `_udp.${domain}.`, ttl: 30, minimum: 30 } };
+  const result = await browse(zone({ srv: cut, txt: cut }));
+  assert.deepEqual(result.enrolled[0]?.reasons, ["srv-absent", "txt-absent"]);
+});
+
+for (const at of ["PTR", "SRV", "TXT"] as const) {
+  for (const [label, answer] of [
+    ["a foreign (root) SOA", { negative: "NXDOMAIN", soa: { owner: ".", ttl: 86400, minimum: 86400 } }],
+    ["a parent-zone SOA", { negative: "NXDOMAIN", soa: { owner: "org.", ttl: 900, minimum: 900 } }],
+    ["a sibling-zone SOA", { negative: "NODATA", soa: { owner: "example.net.", ttl: 30, minimum: 30 } }],
+    ["no SOA", { negative: "NODATA", soa: null }],
+    ["an empty answer with no SOA", []],
+  ] as [string, DnsAnswer][]) {
+    test(`a negative ${at} under ${label} is an error, never no stations or enrolled`, async () => {
+      const rows = { srv: SRV, txt: txtRecord(), [at.toLowerCase()]: answer };
+      await assert.rejects(browse(zone(rows)), (e: Error) => {
+        assert.equal(e.name, "ForeignNegativeAnswer");
+        assert.match(e.message, new RegExp(`^DNS ${at} .*negative answer .*not of example\\.org\\.`));
+        return true;
+      });
+    });
+  }
+}
+
+for (const at of ["PTR", "SRV", "TXT"] as const) {
+  for (const failure of ["DNS timeout", "querySrv ESERVFAIL"]) {
+    test(`a ${failure} on ${at} is an error`, async () => {
+      const inner = zone({ srv: SRV, txt: txtRecord() });
+      const dns = async (name: string, kind: string) => {
+        if (kind === at) throw new Error(failure);
+        return inner(name, kind);
+      };
+      await assert.rejects(new Discoverer(config(), dns).browse(domain), new RegExp(failure));
+    });
+  }
+}
+
+test("an error is not cached: the next browse asks again", async () => {
+  let fail = true;
+  let calls = 0;
+  const inner = zone({ srv: SRV, txt: txtRecord() });
+  const d = new Discoverer(config(), async (name, kind) => {
+    calls++;
+    if (kind === "SRV" && fail) return { negative: "NODATA", soa: null };
+    return inner(name, kind);
+  });
+  await assert.rejects(d.browse(domain), /negative answer/);
+  fail = false;
+  assert.equal((await d.browse(domain)).stations.length, 1);
+  assert.ok(calls >= 4);
+});
+
+test("node:dns cannot show a negative answer's SOA, so its NXDOMAIN and NODATA are errors", async () => {
+  for (const code of ["ENOTFOUND", "ENODATA"]) {
+    const dns = createSystemDns(() => ({
+      resolvePtr: async () => { throw Object.assign(new Error(`queryPtr ${code}`), { code }); },
+      resolveSrv: async () => [],
+      resolveTxt: async () => [],
+      cancel: () => {},
+    }));
+    assert.deepEqual(await dns(service, "PTR"), { negative: code === "ENOTFOUND" ? "NXDOMAIN" : "NODATA", soa: null });
+    await assert.rejects(new Discoverer(config(), dns).browse(domain), /PTR .*negative answer with no SOA seen/);
+  }
+});
+
+test("node:dns SERVFAIL and a timeout are errors", async () => {
+  const servfail = createSystemDns(() => ({
+    resolvePtr: async () => { throw Object.assign(new Error("queryPtr ESERVFAIL"), { code: "ESERVFAIL" }); },
+    resolveSrv: async () => [], resolveTxt: async () => [], cancel: () => {},
+  }));
+  await assert.rejects(new Discoverer(config(), servfail).browse(domain), /ESERVFAIL/);
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    let cancelled = false;
+    const hung = createSystemDns(() => ({
+      resolvePtr: () => new Promise<string[]>(() => {}),
+      resolveSrv: async () => [], resolveTxt: async () => [], cancel: () => { cancelled = true; },
+    }));
+    const pending = assert.rejects(new Discoverer(config(), hung).browse(domain), /DNS timeout/);
+    await Promise.resolve();
+    mock.timers.tick(2000);
+    await pending;
+    assert.equal(cancelled, true);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("canticle_discover hands the caller both lists, and a fail-closed error as a failed result", async () => {
+  const tool = (dns: ReturnType<typeof zone>) => createTool("canticle_discover", { sessionKey: "agent:main:main" },
+    () => ({ binding: null, failure: null, publish: false, discovery: new Discoverer(config(), dns) }))!;
+  const lapsed = await tool(zone()).execute("t1", { domain });
+  assert.equal(lapsed.details.ok, true);
+  const shown = JSON.parse(lapsed.content[0]!.text) as BrowseResult;
+  assert.deepEqual([shown.stations, shown.enrolled.map((e) => e.reasons)], [[], [["srv-absent", "txt-absent"]]]);
+  const foreign = await tool(zone({ srv: { negative: "NXDOMAIN", soa: { owner: "." } } })).execute("t2", { domain });
+  assert.equal(foreign.details.ok, false);
+  assert.equal(foreign.details.error, "browse_failed");
+  assert.match(foreign.content[0]!.text, /^\[canticle:refused\] canticle_discover: browse_failed: DNS SRV .*negative answer under the SOA of \./);
 });
