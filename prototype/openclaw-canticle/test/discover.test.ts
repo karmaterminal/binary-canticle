@@ -359,7 +359,7 @@ test("an error is not cached: the next browse asks again", async () => {
   assert.ok(calls >= 4);
 });
 
-test("node:dns cannot show a negative answer's SOA, so its NXDOMAIN and NODATA on the service are errors", async () => {
+test("node:dns cannot show a negative answer's SOA; with no server to re-ask, its NXDOMAIN and NODATA on the service are errors", async () => {
   for (const code of ["ENOTFOUND", "ENODATA"]) {
     const dns = createSystemDns(() => ({
       resolvePtr: async () => { throw Object.assign(new Error(`queryPtr ${code}`), { code }); },
