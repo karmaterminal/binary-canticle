@@ -27,6 +27,16 @@ MAX_TTL = 300
 NEGATIVE_TTL = 60
 MAX_WHERE = 8
 AUTHORITY = "local unsigned spike manifest; DNS is locator only"
+
+
+def _rfc2181_ttl(value) -> int:
+    """RFC 2181 §8: a 32-bit TTL with its most significant bit set is treated as 0.
+
+    dnspython already zeroes such an RR TTL on parse, but passes the SOA MINIMUM through raw,
+    and that field is the negative TTL (RFC 2308 §5). The TypeScript reader applies the same rule
+    to both (prototype/openclaw-canticle/src/dns-negative.ts)."""
+    value = int(value)
+    return 0 if value & 0x80000000 else value
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 # Stream-name characters (ids.STREAM_NAME_RE) plus the two wildcards; 64 bytes, as a stream name.
 _GLOB = re.compile(r"[a-z0-9.*?-]{1,64}")
@@ -204,7 +214,7 @@ class DnsPythonResolver:
                 owner = None if rrset is None else _absolute(rrset.name)
                 if owner is None or not (_within(owner, self.zone) and _within(qname, owner)):
                     raise ForeignNegativeAnswer(name, kind, owner, self.zone) from exc
-            ttls = [min(int(rrset.ttl), int(soa.minimum)) for rrset in soas for soa in rrset]
+            ttls = [min(_rfc2181_ttl(rrset.ttl), _rfc2181_ttl(soa.minimum)) for rrset in soas for soa in rrset]
             return Answer((), min(ttls, default=NEGATIVE_TTL))
         except dns.exception.DNSException as exc:
             raise RuntimeError(f"DNS {kind} {name}: {exc}") from exc
