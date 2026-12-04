@@ -7,12 +7,16 @@
 //
 // A negative answer (NXDOMAIN or NODATA) means "nothing there" only when it comes under the browsed zone's own
 // SOA. Under any other SOA it is an error (ForeignNegativeAnswer), as a timeout or SERVFAIL is: never "no
-// stations" and never "enrolled" (#218). With no SOA seen (node:dns never shows one), it is an error for the
-// service, but for one station's SRV or TXT it makes that station enrolled with `unverified-negative`: a lapsed
-// lease is normal (bootstrap#1906), and one must not fail the browse for every other station.
+// stations" and never "enrolled" (#218). node:dns never shows a negative's SOA, so the system reader asks the
+// same question again over node:dgram (dns-negative.ts) and reads it from the authority section. With no SOA
+// seen, it is an error for the service, but for one station's SRV or TXT it makes that station enrolled with
+// `unverified-negative`: a lapsed lease is normal (bootstrap#1906), and one must not fail the browse for every
+// other station.
 import { createHash } from "node:crypto";
 import { Resolver } from "node:dns/promises";
 import type { BindingConfig } from "./config.ts";
+import { readNegativeSoa } from "./dns-negative.ts";
+import type { NegativeRead } from "./dns-negative.ts";
 
 export type RecordHint = { type: string; ttl?: number; value?: string; target?: string; name?: string; port?: number; priority?: number; weight?: number; entries?: string[] };
 export type RecordKind = "PTR" | "SRV" | "TXT";
@@ -23,7 +27,9 @@ export type NegativeAnswer = { negative: "NXDOMAIN" | "NODATA"; soa: SoaSeen | n
 /** Records of the queried kind, or a negative answer. An empty list is a negative answer with no SOA. */
 export type DnsAnswer = RecordHint[] | NegativeAnswer;
 export type DnsReader = (name: string, kind: RecordKind) => Promise<DnsAnswer>;
-type TypedResolver = Pick<Resolver, "resolvePtr" | "resolveSrv" | "resolveTxt" | "cancel">;
+type TypedResolver = Pick<Resolver, "resolvePtr" | "resolveSrv" | "resolveTxt" | "cancel"> & Partial<Pick<Resolver, "getServers">>;
+/** Reads a negative answer's SOA for a name and kind from the first of `servers` (dns-negative.ts); never rejects. */
+export type NegativeSoaReader = (name: string, kind: RecordKind, servers: readonly string[]) => Promise<NegativeRead>;
 
 export type Locator = { target: string; port: number; priority: number; weight: number };
 export type EnrolledReason = "srv-absent" | "no-locator" | "txt-absent" | "txt-invalid" | "txt-ambiguous" | "txtvers" | "sid-absent" |
@@ -69,9 +75,12 @@ const within = (name: string, zone: string) => name === zone || name.endsWith(`.
 
 /**
  * The node:dns backend. node:dns (c-ares) rejects a negative answer with ENOTFOUND or ENODATA and never shows
- * its authority section, so it cannot say which zone's SOA the answer came under. It reports `soa: null`. An
- * absence it cannot verify is not an absence: on the service it is an error, and on a station's SRV or TXT it
- * is `unverified-negative`, never a locator. A timeout, SERVFAIL or any other failure is thrown as it comes.
+ * its authority section, so it cannot say which zone's SOA the answer came under. On those two, `readNegative`
+ * asks the resolver's first server the same question over UDP and reads the SOA from the reply (#217). The SOA
+ * is reported only when that reply is the same negative (NXDOMAIN or NODATA); otherwise, or when the reader
+ * cannot read one (no server, a timeout, TC, a malformed reply), it is `soa: null`. An absence it cannot verify
+ * is not an absence: on the service it is an error, and on a station's SRV or TXT it is `unverified-negative`,
+ * never a locator. A timeout, SERVFAIL or any other failure is thrown as it comes.
  *
  * TXT: node:dns hands back each character-string one char per byte (latin1; checked for all 256 byte values on
  * Node 24.21 and 26.12 against a loopback responder), so the bytes are recovered exactly and decoded as UTF-8,
@@ -79,7 +88,8 @@ const within = (name: string, zone: string) => name === zone || name.endsWith(`.
  * (`txt-invalid`), as dns_browse.py's replacement decode and U+FFFD check do. A char above 0xFF would mean the
  * bytes cannot be recovered (never seen); that RR is malformed too. readTxt separately rejects U+FFFD itself.
  */
-export function createSystemDns(makeResolver: () => TypedResolver = () => new Resolver()): DnsReader {
+export function createSystemDns(makeResolver: () => TypedResolver = () => new Resolver(),
+  readNegative: NegativeSoaReader = readNegativeSoa): DnsReader {
   return async (name, kind) => {
     const resolver = makeResolver();
     let timer: NodeJS.Timeout | undefined;
@@ -98,9 +108,13 @@ export function createSystemDns(makeResolver: () => TypedResolver = () => new Re
       ]);
     } catch (e) {
       const code = (e as NodeJS.ErrnoException).code;
-      if (code === "ENOTFOUND") return { negative: "NXDOMAIN", soa: null };
-      if (code === "ENODATA") return { negative: "NODATA", soa: null };
-      throw e;
+      const negative = code === "ENOTFOUND" ? "NXDOMAIN" : code === "ENODATA" ? "NODATA" : null;
+      if (!negative) throw e;
+      clearTimeout(timer); // the lookup is over; the reader has its own bound
+      let servers: string[] = [];
+      try { servers = resolver.getServers?.() ?? []; } catch { /* none to ask */ }
+      const read = await readNegative(name, kind, servers).catch(() => null);
+      return { negative, soa: read?.negative === negative ? read.soa : null };
     } finally {
       if (timer) clearTimeout(timer);
     }

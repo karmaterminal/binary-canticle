@@ -539,14 +539,20 @@ CANTICLE_INTEROP=require node --test 'test/*.test.ts'   # fail, rather than skip
 - It fails closed (#218). A negative answer (NXDOMAIN or NODATA) is an absence only under the domain's own SOA,
   or a zone cut below it that holds the name. Under another zone's SOA, at any level, or on a timeout or
   SERVFAIL, the call fails; it never reads as "no stations" or "enrolled". **node:dns cannot show the SOA of a
-  negative answer** (c-ares rejects with `ENOTFOUND`/`ENODATA` and gives no authority section). Through it, a
-  negative for the service fails the call (an empty service can't be told from a resolver that can't see the
-  zone), and a negative for one station's SRV or TXT makes that station enrolled with `unverified-negative`
-  beside `srv-absent`/`txt-absent`: not a place to listen, and not shown absent either. A lapsed lease is normal
-  (bootstrap#1906), so one never fails the call for the other stations. A resolver that can show the authority
-  section returns `{negative, soa}` from its `DnsReader`, and turns `unverified-negative` into a verified
-  `srv-absent`/`txt-absent`; a `node:dgram` reader that parses it is the follow-up. Until then an empty fleet
-  zone reads as an error on this path, never as "0 stations": that is fail-closed, not an outage.
+  negative answer** (c-ares rejects with `ENOTFOUND`/`ENODATA` and gives no authority section), so on those
+  two the system reader asks the resolver's first server (`getServers()[0]`) the same question once more over
+  UDP, with `src/dns-negative.ts`, a small `node:dgram` reader, and reads the SOA from the reply's authority
+  section. The negative TTL is then min(SOA TTL, SOA minimum), as `dns_browse.py` gives it. That reader fails
+  closed: one question, no retry, no EDNS, a 1 s bound; a reply must carry the query's id and echo its
+  question (others are ignored); a truncated (TC) reply is reported, never followed over TCP; and a malformed
+  reply (a compression pointer that does not point back, an rdlength past the end, an odd owner label) is no
+  SOA. The SOA is used only when the re-ask gives the same negative (NXDOMAIN or NODATA) that node:dns did.
+  When no SOA is read, a negative for the service fails the call (an empty service can't be told from a
+  resolver that can't see the zone), and a negative for one station's SRV or TXT makes that station enrolled
+  with `unverified-negative` beside `srv-absent`/`txt-absent`: not a place to listen, and not shown absent
+  either. A lapsed lease is normal (bootstrap#1906), so one never fails the call for the other stations. With
+  the zone's own SOA read, an empty fleet zone is "0 stations", and a lapsed lease is a verified
+  `srv-absent`/`txt-absent`; under another zone's SOA, at either level, the call fails.
 - Each TXT RR is read by itself, as in the station's `dns_browse.py`. A station registers only with exactly
   one TXT RR, valid on its own; keys are never merged across RRs, and more than one TXT RR, whatever each
   holds, is `txt-ambiguous` (enrolled). A key repeated within one RR is `txt-invalid`.
