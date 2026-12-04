@@ -33,11 +33,14 @@ const rr = (owner: Buffer, type: number, ttl: number, rdata: Buffer) => Buffer.c
 const soaRdata = (minimum: number) => Buffer.concat([nameBytes("ns1.example.org"), nameBytes("hostmaster.example.org"), u32(2026120401, 3600, 600, 86400, minimum)]);
 const soaRR = (owner: Buffer, ttl: number, minimum: number) => rr(owner, 6, ttl, soaRdata(minimum));
 /** A reply to `q`: flags (QR|RD|RA by default, plus rcode), the question echoed, then answer and authority RRs. */
-function reply(q: Buffer, o: { rcode?: number; flags?: number; id?: number; question?: Buffer; answers?: Buffer[]; authority?: Buffer[]; nscount?: number } = {}) {
-  const answers = o.answers ?? [], authority = o.authority ?? [];
-  const head = Buffer.concat([u16(o.id ?? q.readUInt16BE(0), (o.flags ?? 0x8180) | (o.rcode ?? 0), 1, answers.length, o.nscount ?? authority.length, 0)]);
-  return Buffer.concat([head, o.question ?? questionOf(q).section, ...answers, ...authority]);
+function reply(q: Buffer, o: { rcode?: number; flags?: number; id?: number; question?: Buffer; answers?: Buffer[]; authority?: Buffer[]; nscount?: number;
+  additional?: Buffer[]; arcount?: number; trailing?: Buffer } = {}) {
+  const answers = o.answers ?? [], authority = o.authority ?? [], additional = o.additional ?? [];
+  const head = Buffer.concat([u16(o.id ?? q.readUInt16BE(0), (o.flags ?? 0x8180) | (o.rcode ?? 0), 1, answers.length, o.nscount ?? authority.length, o.arcount ?? additional.length)]);
+  return Buffer.concat([head, o.question ?? questionOf(q).section, ...answers, ...authority, ...additional, o.trailing ?? Buffer.alloc(0)]);
 }
+/** An OPT (EDNS) pseudo-RR: root owner, type 41, class = UDP payload size, TTL = extended flags, no options. */
+const optRR = () => Buffer.concat([Buffer.from([0]), u16(41, 1232), u32(0), u16(0)]);
 /** A pointer to the "example.org" suffix of the question at offset 12, for a name under it. */
 const pointerToZone = (q: Buffer) => { const at = q.indexOf(Buffer.from("\x07example\x03org\x00", "latin1"), 12); return u16(0xc000 | at); };
 
@@ -116,6 +119,11 @@ for (const [ttl, minimum, want] of [
     assert.deepEqual(read, { negative: "NXDOMAIN", soa: { owner: "example.org.", ...want } });
   });
 }
+
+test("a complete OPT (EDNS) record in the additional section is walked, and the SOA is still read", async () => {
+  const { read } = await readVia((q) => reply(q, { rcode: 3, authority: [soaRR(nameBytes(domain), 300, 17)], additional: [optRR()] }));
+  assert.deepEqual(read, { negative: "NXDOMAIN", soa: { owner: "example.org.", ttl: 300, minimum: 17 } });
+});
 
 test("two SOAs of one owner give the smaller TTL and minimum; of two owners, no SOA", async () => {
   const same = await readVia((q) => reply(q, { rcode: 3, authority: [soaRR(nameBytes(domain), 300, 40), soaRR(nameBytes(domain), 100, 90)] }));
@@ -217,6 +225,12 @@ const malformed: [string, (q: Buffer) => Buffer][] = [
     return reply(q, { rcode: 3, authority: [rr(u16(0xc000 | (at + 12)), 6, 300, rdata)] });
   }],
   ["a pointer into the header", (q) => reply(q, { rcode: 3, authority: [soaRR(u16(0xc000 | 4), 300, 17)] })],
+  // 🩸 on #227: every record the header declares must be present, in every section, and nothing after them.
+  ["ARCOUNT 1 with nothing after the SOA", (q) => reply(q, { rcode: 3, authority: [soaRR(nameBytes(domain), 300, 17)], arcount: 1 })],
+  ["ARCOUNT 1 whose OPT record is cut off after its type", (q) => reply(q, { rcode: 3, authority: [soaRR(nameBytes(domain), 300, 17)], additional: [optRR().subarray(0, 3)] })],
+  ["ARCOUNT 1 whose OPT record's rdlength runs past the end", (q) => reply(q, { rcode: 3, authority: [soaRR(nameBytes(domain), 300, 17)], additional: [Buffer.concat([Buffer.from([0]), u16(41, 1232), u32(0), u16(4)])] })],
+  ["trailing bytes after every declared record", (q) => reply(q, { rcode: 3, authority: [soaRR(nameBytes(domain), 300, 17)], trailing: Buffer.from([0, 0, 0]) })],
+  ["trailing bytes after a complete OPT record", (q) => reply(q, { rcode: 3, authority: [soaRR(nameBytes(domain), 300, 17)], additional: [optRR()], trailing: Buffer.from([0]) })],
 ];
 for (const [label, make] of malformed) {
   test(`malformed: ${label} is no SOA, at once`, async () => {
@@ -414,6 +428,9 @@ function positive(q: Buffer) {
 
 // Controls: when the re-ask gives no verdict of its own, discover keeps #224's behaviour.
 for (const [label, negative] of [
+  // node:dns itself refuses this packet (EBADRESP), so only the re-ask carries it.
+  ["a re-ask that declares an additional record it does not carry (ARCOUNT 1, ends after the SOA)", (q: Buffer, n: number) => n === 1
+    ? reply(q, { flags: 0x8580, rcode: 3 }) : reply(q, { flags: 0x8580, rcode: 3, authority: [soaRR(nameBytes(domain), 300, 17)], arcount: 1 })],
   ["a re-ask that is now positive (the name exists): no absence reported, and no locator from it", (q: Buffer, n: number) => n === 1 ? nxUnder(nameBytes(domain), 300, 17)(q) : positive(q)],
   ["no SOA in the reply", (q: Buffer) => reply(q, { flags: 0x8580, rcode: 3 })],
   ["a truncated (TC) re-ask", (q: Buffer, n: number) => reply(q, { flags: n === 1 ? 0x8580 : 0x8780, rcode: 3, authority: [soaRR(nameBytes(domain), 300, 17)] })],

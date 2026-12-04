@@ -6,7 +6,9 @@
 //
 // It fails closed. Anything it cannot read exactly is "no SOA" (`soa: null` and a `why`), never a throw: one UDP
 // question to one server, no retry, no EDNS. A reply must come from that server (a connected socket), carry the
-// query's id and echo its question; anything else is ignored until the deadline. A truncated (TC) reply is
+// query's id and echo its question; anything else is ignored until the deadline. Every record the header
+// declares, in the answer, authority and additional sections, must be present and whole, and nothing may follow
+// the last one; otherwise the reply is malformed. A truncated (TC) reply is
 // reported as `truncated` and never followed over TCP. A compression pointer must point strictly back, before
 // the run of labels that holds it, so a pointer loop ends at once.
 import { randomInt } from "node:crypto";
@@ -97,17 +99,19 @@ export function readResponse(buf: Buffer, query: Buffer): NegativeRead | null {
     if (flags & 0x0200) return fail("truncated"); // TC: reported, not followed over TCP
     const rcode = flags & 0xf;
     if (rcode !== 0 && rcode !== 3) return fail("rcode");
-    if (buf.readUInt16BE(6)) return fail("not-negative"); // an answer (a record, or a CNAME chain): no plain negative
+    const ancount = buf.readUInt16BE(6), nscount = buf.readUInt16BE(8), arcount = buf.readUInt16BE(10);
     const soas: SoaSeen[] = [];
     let pos = question.end + 4;
-    for (let i = buf.readUInt16BE(8); i > 0; i--) {
+    // Every record the header declares, in all three sections, must be present and whole (🩸 on #227): a packet
+    // that ends early is malformed even without TC. Only the authority section's SOAs are read.
+    for (let i = 0; i < ancount + nscount + arcount; i++) {
       const owner = readName(buf, pos);
       if (!owner || owner.end + 10 > buf.length) return fail("malformed");
       const type = buf.readUInt16BE(owner.end);
       const rdata = owner.end + 10;
       pos = rdata + buf.readUInt16BE(owner.end + 8);
       if (pos > buf.length) return fail("malformed");
-      if (type !== SOA) continue; // NS, RRSIG, NSEC: not read
+      if (type !== SOA || i < ancount || i >= ancount + nscount) continue; // NS, RRSIG, NSEC, OPT: walked, not read
       const mname = readName(buf, rdata);
       const rname = mname && readName(buf, mname.end);
       // The owner is compared as text by discover.ts, so its labels must not hold a dot or anything else odd.
@@ -115,6 +119,8 @@ export function readResponse(buf: Buffer, query: Buffer): NegativeRead | null {
           !owner.labels.every((l) => /^[a-z0-9_-]+$/.test(l))) return fail("malformed");
       soas.push({ owner: `${owner.labels.join(".")}.`, ttl: ttl32(buf.readUInt32BE(owner.end + 4)), minimum: ttl32(buf.readUInt32BE(rname.end + 16)) });
     }
+    if (pos !== buf.length) return fail("malformed"); // bytes after the last declared record
+    if (ancount) return fail("not-negative"); // an answer (a record, or a CNAME chain): no plain negative
     const negative = rcode === 3 ? "NXDOMAIN" : "NODATA";
     if (!soas.length) return { negative, soa: null };
     if (soas.some((s) => s.owner !== soas[0]!.owner)) return fail("soa-ambiguous");
