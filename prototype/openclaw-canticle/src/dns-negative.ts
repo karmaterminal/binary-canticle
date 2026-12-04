@@ -8,7 +8,8 @@
 // question to one server, no retry, no EDNS. A reply must come from that server (a connected socket), carry the
 // query's id and echo its question; anything else is ignored until the deadline. Every record the header
 // declares, in the answer, authority and additional sections, must be present and whole, and nothing may follow
-// the last one; otherwise the reply is malformed. A truncated (TC) reply is
+// the last one; otherwise the reply is malformed. An OPT record must be the only one, in the additional section,
+// owned by the root, and its extended RCODE must be 0 (RFC 6891). A truncated (TC) reply is
 // reported as `truncated` and never followed over TCP. A compression pointer must point strictly back, before
 // the run of labels that holds it, so a pointer loop ends at once.
 import { randomInt } from "node:crypto";
@@ -26,6 +27,7 @@ export type NegativeRead =
 export const READ_TIMEOUT_MS = 1000;
 const QTYPE: Record<RecordKind, number> = { PTR: 12, SRV: 33, TXT: 16 };
 const SOA = 6;
+const OPT = 41;
 const IN = 1;
 /** RFC 2181 §8: a TTL with the most significant bit set is treated as 0. Used for the SOA's TTL and its MINIMUM. */
 const ttl32 = (v: number) => (v > 0x7fffffff ? 0 : v);
@@ -102,6 +104,7 @@ export function readResponse(buf: Buffer, query: Buffer): NegativeRead | null {
     const ancount = buf.readUInt16BE(6), nscount = buf.readUInt16BE(8), arcount = buf.readUInt16BE(10);
     const soas: SoaSeen[] = [];
     let pos = question.end + 4;
+    let opts = 0, extendedRcode = 0;
     // Every record the header declares, in all three sections, must be present and whole (🩸 on #227): a packet
     // that ends early is malformed even without TC. Only the authority section's SOAs are read.
     for (let i = 0; i < ancount + nscount + arcount; i++) {
@@ -111,7 +114,14 @@ export function readResponse(buf: Buffer, query: Buffer): NegativeRead | null {
       const rdata = owner.end + 10;
       pos = rdata + buf.readUInt16BE(owner.end + 8);
       if (pos > buf.length) return fail("malformed");
-      if (type !== SOA || i < ancount || i >= ancount + nscount) continue; // NS, RRSIG, NSEC, OPT: walked, not read
+      if (type === OPT) {
+        // RFC 6891 §6.1.1: at most one OPT, in the additional section, owned by the root. §6.1.3: its TTL's top
+        // byte is the upper 8 bits of a 12-bit RCODE (🪨 on #227).
+        if (++opts > 1 || i < ancount + nscount || owner.labels.length) return fail("malformed");
+        extendedRcode = buf.readUInt32BE(owner.end + 4) >>> 24;
+        continue;
+      }
+      if (type !== SOA || i < ancount || i >= ancount + nscount) continue; // NS, RRSIG, NSEC: walked, not read
       const mname = readName(buf, rdata);
       const rname = mname && readName(buf, mname.end);
       // The owner is compared as text by discover.ts, so its labels must not hold a dot or anything else odd.
@@ -120,6 +130,7 @@ export function readResponse(buf: Buffer, query: Buffer): NegativeRead | null {
       soas.push({ owner: `${owner.labels.join(".")}.`, ttl: ttl32(buf.readUInt32BE(owner.end + 4)), minimum: ttl32(buf.readUInt32BE(rname.end + 16)) });
     }
     if (pos !== buf.length) return fail("malformed"); // bytes after the last declared record
+    if (extendedRcode) return fail("rcode"); // the full RCODE is not NOERROR or NXDOMAIN
     if (ancount) return fail("not-negative"); // an answer (a record, or a CNAME chain): no plain negative
     const negative = rcode === 3 ? "NXDOMAIN" : "NODATA";
     if (!soas.length) return { negative, soa: null };

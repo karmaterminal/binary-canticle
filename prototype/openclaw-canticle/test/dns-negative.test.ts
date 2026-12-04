@@ -39,8 +39,8 @@ function reply(q: Buffer, o: { rcode?: number; flags?: number; id?: number; ques
   const head = Buffer.concat([u16(o.id ?? q.readUInt16BE(0), (o.flags ?? 0x8180) | (o.rcode ?? 0), 1, answers.length, o.nscount ?? authority.length, o.arcount ?? additional.length)]);
   return Buffer.concat([head, o.question ?? questionOf(q).section, ...answers, ...authority, ...additional, o.trailing ?? Buffer.alloc(0)]);
 }
-/** An OPT (EDNS) pseudo-RR: root owner, type 41, class = UDP payload size, TTL = extended flags, no options. */
-const optRR = () => Buffer.concat([Buffer.from([0]), u16(41, 1232), u32(0), u16(0)]);
+/** An OPT (EDNS) pseudo-RR: type 41, class = UDP payload size, TTL = extended RCODE (top byte), version and flags. */
+const optRR = (ttl = 0, owner: Buffer = Buffer.from([0])) => Buffer.concat([owner, u16(41, 1232), u32(ttl), u16(0)]);
 /** A pointer to the "example.org" suffix of the question at offset 12, for a name under it. */
 const pointerToZone = (q: Buffer) => { const at = q.indexOf(Buffer.from("\x07example\x03org\x00", "latin1"), 12); return u16(0xc000 | at); };
 
@@ -119,6 +119,20 @@ for (const [ttl, minimum, want] of [
     assert.deepEqual(read, { negative: "NXDOMAIN", soa: { owner: "example.org.", ...want } });
   });
 }
+
+// 🪨 on #227: RFC 6891 §6.1.3. With an OPT record the RCODE is 12 bits, its top 8 in the OPT TTL's top byte. Any
+// nonzero extended part means the header's 4 bits are not the whole RCODE, so it is not a usable negative.
+test("OPT extended RCODE 1 under a header NXDOMAIN (full RCODE 0x13): not a usable negative, no SOA", async () => {
+  const { read } = await readVia((q) => reply(q, { rcode: 3, authority: [soaRR(nameBytes(domain), 300, 17)], additional: [optRR(0x01000000)] }));
+  assert.deepEqual(read, failed("rcode"));
+  const nodata = await readVia((q) => reply(q, { rcode: 0, authority: [soaRR(nameBytes(domain), 300, 17)], additional: [optRR(0xff000000)] }));
+  assert.deepEqual(nodata.read, failed("rcode"));
+});
+
+test("control: OPT extended RCODE 0, with the DO flag set, still reads the SOA", async () => {
+  const { read } = await readVia((q) => reply(q, { rcode: 3, authority: [soaRR(nameBytes(domain), 300, 17)], additional: [optRR(0x00008000)] }));
+  assert.deepEqual(read, { negative: "NXDOMAIN", soa: { owner: "example.org.", ttl: 300, minimum: 17 } });
+});
 
 test("a complete OPT (EDNS) record in the additional section is walked, and the SOA is still read", async () => {
   const { read } = await readVia((q) => reply(q, { rcode: 3, authority: [soaRR(nameBytes(domain), 300, 17)], additional: [optRR()] }));
@@ -231,6 +245,10 @@ const malformed: [string, (q: Buffer) => Buffer][] = [
   ["ARCOUNT 1 whose OPT record's rdlength runs past the end", (q) => reply(q, { rcode: 3, authority: [soaRR(nameBytes(domain), 300, 17)], additional: [Buffer.concat([Buffer.from([0]), u16(41, 1232), u32(0), u16(4)])] })],
   ["trailing bytes after every declared record", (q) => reply(q, { rcode: 3, authority: [soaRR(nameBytes(domain), 300, 17)], trailing: Buffer.from([0, 0, 0]) })],
   ["trailing bytes after a complete OPT record", (q) => reply(q, { rcode: 3, authority: [soaRR(nameBytes(domain), 300, 17)], additional: [optRR()], trailing: Buffer.from([0]) })],
+  // RFC 6891 §6.1.1: at most one OPT, only in the additional section, and its owner is the root.
+  ["two OPT records", (q) => reply(q, { rcode: 3, authority: [soaRR(nameBytes(domain), 300, 17)], additional: [optRR(), optRR()] })],
+  ["an OPT record in the authority section", (q) => reply(q, { rcode: 3, authority: [soaRR(nameBytes(domain), 300, 17), optRR()] })],
+  ["an OPT record with a non-root owner", (q) => reply(q, { rcode: 3, authority: [soaRR(nameBytes(domain), 300, 17)], additional: [optRR(0, nameBytes(domain))] })],
 ];
 for (const [label, make] of malformed) {
   test(`malformed: ${label} is no SOA, at once`, async () => {
@@ -428,6 +446,8 @@ function positive(q: Buffer) {
 
 // Controls: when the re-ask gives no verdict of its own, discover keeps #224's behaviour.
 for (const [label, negative] of [
+  ["a re-ask whose OPT carries extended RCODE 1 (full RCODE 0x13, not NXDOMAIN)", (q: Buffer, n: number) => n === 1
+    ? reply(q, { flags: 0x8580, rcode: 3 }) : reply(q, { flags: 0x8580, rcode: 3, authority: [soaRR(nameBytes(domain), 300, 17)], additional: [optRR(0x01000000)] })],
   // node:dns itself refuses this packet (EBADRESP), so only the re-ask carries it.
   ["a re-ask that declares an additional record it does not carry (ARCOUNT 1, ends after the SOA)", (q: Buffer, n: number) => n === 1
     ? reply(q, { flags: 0x8580, rcode: 3 }) : reply(q, { flags: 0x8580, rcode: 3, authority: [soaRR(nameBytes(domain), 300, 17)], arcount: 1 })],

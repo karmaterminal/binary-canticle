@@ -553,7 +553,9 @@ CANTICLE_INTEROP=require node --test 'test/*.test.ts'   # fail, rather than skip
   closed: one question, no retry, no EDNS, a 1 s bound; a reply must carry the query's id and echo its
   question (others are ignored); a truncated (TC) reply is reported, never followed over TCP; every record
   the header declares, in the answer, authority and additional sections, must be present and whole, with no
-  bytes after the last one; and a malformed reply (a declared record missing, trailing bytes, a compression
+  bytes after the last one; an OPT (EDNS) record, which the reader never asks for, must be the only one, in the
+  additional section, owned by the root, and a nonzero extended RCODE in it (RFC 6891 §6.1.3: the full RCODE
+  is then not NOERROR or NXDOMAIN) is no verdict; and a malformed reply (a declared record missing, trailing bytes, a compression
   pointer that does not point back, an rdlength past the end, an odd owner label) is no SOA. The re-ask goes
   to `getServers()[0]`, which is not proof of the server that gave node:dns its negative: c-ares can reorder
   that list after a failover. The guarantee above does not rely on it. The re-ask's verdict is used only when it is the same negative (NXDOMAIN or NODATA) that node:dns saw.
