@@ -542,7 +542,8 @@ CANTICLE_INTEROP=require node --test 'test/*.test.ts'   # fail, rather than skip
   negative answer** (c-ares rejects with `ENOTFOUND`/`ENODATA` and gives no authority section), so on those
   two the system reader asks the resolver's first server (`getServers()[0]`) the same question once more over
   UDP, with `src/dns-negative.ts`, a small `node:dgram` reader, and reads the SOA from the reply's authority
-  section. The negative TTL is then min(SOA TTL, SOA minimum), as `dns_browse.py` gives it. That reader fails
+  section. The negative TTL is then min(SOA TTL, SOA minimum), as `dns_browse.py` gives it; a TTL or minimum
+  with the top bit set is read as 0 (RFC 2181 §8), so such a negative is not cached. That reader fails
   closed: one question, no retry, no EDNS, a 1 s bound; a reply must carry the query's id and echo its
   question (others are ignored); a truncated (TC) reply is reported, never followed over TCP; and a malformed
   reply (a compression pointer that does not point back, an rdlength past the end, an odd owner label) is no

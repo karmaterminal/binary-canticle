@@ -25,6 +25,8 @@ export const READ_TIMEOUT_MS = 1000;
 const QTYPE: Record<RecordKind, number> = { PTR: 12, SRV: 33, TXT: 16 };
 const SOA = 6;
 const IN = 1;
+/** RFC 2181 §8: a TTL with the most significant bit set is treated as 0. Used for the SOA's TTL and its MINIMUM. */
+const ttl32 = (v: number) => (v > 0x7fffffff ? 0 : v);
 const fail = (why: ReadFailure): NegativeRead => ({ negative: null, soa: null, why });
 
 /** One `getServers()` entry ("192.0.2.1", "192.0.2.1:5300", "2001:db8::1", "[2001:db8::1]:5300"), or null. */
@@ -111,7 +113,7 @@ export function readResponse(buf: Buffer, query: Buffer): NegativeRead | null {
       // The owner is compared as text by discover.ts, so its labels must not hold a dot or anything else odd.
       if (buf.readUInt16BE(owner.end + 2) !== IN || !rname || rname.end + 20 !== pos ||
           !owner.labels.every((l) => /^[a-z0-9_-]+$/.test(l))) return fail("malformed");
-      soas.push({ owner: `${owner.labels.join(".")}.`, ttl: buf.readUInt32BE(owner.end + 4), minimum: buf.readUInt32BE(rname.end + 16) });
+      soas.push({ owner: `${owner.labels.join(".")}.`, ttl: ttl32(buf.readUInt32BE(owner.end + 4)), minimum: ttl32(buf.readUInt32BE(rname.end + 16)) });
     }
     const negative = rcode === 3 ? "NXDOMAIN" : "NODATA";
     if (!soas.length) return { negative, soa: null };

@@ -102,6 +102,21 @@ test("SOA TTL 0 is reported as 0 (discover then caches nothing)", async () => {
   assert.deepEqual(read, { negative: "NXDOMAIN", soa: { owner: "example.org.", ttl: 0, minimum: 30 } });
 });
 
+// RFC 2181 §8: a TTL with the most significant bit set is treated as 0. That holds for the SOA record's own TTL
+// and for its MINIMUM field, the two halves of the negative TTL (RFC 2308 §5). 0x7FFFFFFF is the largest kept.
+for (const [ttl, minimum, want] of [
+  [0x80000000, 30, { ttl: 0, minimum: 30 }],
+  [0xffffffff, 30, { ttl: 0, minimum: 30 }],
+  [300, 0x80000000, { ttl: 300, minimum: 0 }],
+  [300, 0xffffffff, { ttl: 300, minimum: 0 }],
+  [0x7fffffff, 0x7fffffff, { ttl: 0x7fffffff, minimum: 0x7fffffff }],
+] as const) {
+  test(`RFC 2181 §8: SOA TTL 0x${ttl.toString(16)}, MINIMUM 0x${minimum.toString(16)} is read as ${want.ttl}, ${want.minimum}`, async () => {
+    const { read } = await readVia((q) => reply(q, { rcode: 3, authority: [soaRR(nameBytes(domain), ttl, minimum)] }));
+    assert.deepEqual(read, { negative: "NXDOMAIN", soa: { owner: "example.org.", ...want } });
+  });
+}
+
 test("two SOAs of one owner give the smaller TTL and minimum; of two owners, no SOA", async () => {
   const same = await readVia((q) => reply(q, { rcode: 3, authority: [soaRR(nameBytes(domain), 300, 40), soaRR(nameBytes(domain), 100, 90)] }));
   assert.deepEqual(same.read, { negative: "NXDOMAIN", soa: { owner: "example.org.", ttl: 100, minimum: 40 } });
@@ -281,8 +296,10 @@ test("control: all records present over loopback node:dns: registered, no re-ask
 
 // RFC 2308 §5 and dns_browse.py's ZeroTtlTests (#225): the negative TTL is min(SOA TTL, SOA minimum), capped at
 // 60 s, and 0 is kept. The same (TTL, minimum) pairs as the Python rows.
-for (const [ttl, minimum, expected] of [[300, 17, 17], [0, 30, 0], [300, 0, 0], [3600, 3600, 60]] as const) {
-  test(`a lapsed lease under the zone's own SOA (${ttl}, ${minimum}): srv-absent, txt-absent, verified, ttl ${expected}`, async () => {
+// RFC 2181 §8 rows: a top-bit TTL or MINIMUM is 0, so 0 (not 60); 0x7FFFFFFF is kept, then capped at 60.
+for (const [ttl, minimum, expected] of [[300, 17, 17], [0, 30, 0], [300, 0, 0], [3600, 3600, 60],
+  [0x80000000, 30, 0], [0xffffffff, 30, 0], [300, 0x80000000, 0], [0x7fffffff, 0x7fffffff, 60]] as const) {
+  test(`a lapsed lease under the zone's own SOA (0x${ttl.toString(16)}, 0x${minimum.toString(16)}): srv-absent, txt-absent, verified, ttl ${expected}`, async () => {
     const fake = await zoneServer(nxUnder(nameBytes(domain), ttl, minimum));
     try {
       const result = await (await discoverVia(fake)).browse(domain);
@@ -296,8 +313,9 @@ for (const [ttl, minimum, expected] of [[300, 17, 17], [0, 30, 0], [300, 0, 0], 
   });
 }
 
-test("a verified negative with SOA TTL 0 is not cached: the next browse asks again", async () => {
-  const fake = await zoneServer(nxUnder(nameBytes(domain), 0, 30), ["TXT"]);
+for (const [ttl, minimum] of [[0, 30], [0x80000000, 30], [0xffffffff, 30], [300, 0x80000000]] as const) {
+  test(`a verified negative with SOA (0x${ttl.toString(16)}, 0x${minimum.toString(16)}), negative TTL 0, is not cached: the next browse asks again`, async () => {
+  const fake = await zoneServer(nxUnder(nameBytes(domain), ttl, minimum), ["TXT"]);
   try {
     const d = await discoverVia(fake, () => 0);
     await d.browse(domain);
@@ -305,6 +323,20 @@ test("a verified negative with SOA TTL 0 is not cached: the next browse asks aga
     assert.deepEqual(second.enrolled.map((e) => [e.reasons, e.ttl]), [[["txt-absent"], 0]]);
     assert.equal(fake.counts.get(`16 ${instance}`), 4);
     assert.equal(fake.counts.get(`33 ${instance}`), 1, "the SRV (TTL 120) is cached");
+  } finally {
+    fake.close();
+  }
+  });
+}
+
+test("control: a verified negative with SOA (0x7fffffff, 0x7fffffff) is cached for 60 s: the next browse does not ask", async () => {
+  const fake = await zoneServer(nxUnder(nameBytes(domain), 0x7fffffff, 0x7fffffff), ["TXT"]);
+  try {
+    const d = await discoverVia(fake, () => 0);
+    await d.browse(domain);
+    const second = await d.browse(domain);
+    assert.deepEqual(second.enrolled.map((e) => [e.reasons, e.ttl]), [[["txt-absent"], 60]]);
+    assert.equal(fake.counts.get(`16 ${instance}`), 2);
   } finally {
     fake.close();
   }
