@@ -370,8 +370,51 @@ test("a service negative under a sibling zone's SOA fails the browse", async () 
   }
 });
 
-// Controls: when the reader cannot show an SOA, discover keeps #224's behaviour.
+// 🪨 on #227: node:dns's negative and the re-ask are two responses, and they can disagree (failover, a cache, a
+// zone change). One response decides: absence is verified by one complete response from the first configured
+// server; the earlier node:dns negative is only the trigger. Nothing of the first answer is combined with it.
+const rootThenOwn = (q: Buffer, n: number) => n === 1 ? nxUnder(Buffer.from([0]), 86400, 86400)(q) : nxUnder(nameBytes(domain), 300, 17)(q);
+const ownThenRoot = (q: Buffer, n: number) => n === 1 ? nxUnder(nameBytes(domain), 300, 17)(q) : nxUnder(Buffer.from([0]), 86400, 86400)(q);
+
+test("two answers, foreign SOA then own SOA: the re-ask alone decides, a fresh self-contained verdict (verified absence, its TTL), not evidence of what c-ares saw", async () => {
+  const station = await zoneServer(rootThenOwn);
+  try {
+    const result = await (await discoverVia(station)).browse(domain);
+    assert.deepEqual(result.enrolled.map((e) => [e.reasons, e.ttl]), [[["srv-absent", "txt-absent"], 17]]);
+    assert.deepEqual([station.counts.get(`33 ${instance}`), station.counts.get(`16 ${instance}`)], [2, 2]);
+  } finally {
+    station.close();
+  }
+  const svc = await zoneServer(rootThenOwn, [], true);
+  try {
+    const result = await (await discoverVia(svc)).browse(domain);
+    assert.deepEqual([result.stations, result.enrolled], [[], []]);
+  } finally {
+    svc.close();
+  }
+});
+
+test("two answers, own SOA then foreign SOA: the re-ask alone decides, and it fails closed (browse_failed, never verified), at the station and the service", async () => {
+  for (const at of [["TXT"], []] as ("SRV" | "TXT")[][]) {
+    const fake = await zoneServer(ownThenRoot, at, at.length === 0);
+    try {
+      await assert.rejects((await discoverVia(fake)).browse(domain), /negative answer under the SOA of \./);
+    } finally {
+      fake.close();
+    }
+  }
+});
+
+/** The record asked for, present: the name exists by the time of the re-ask. An own SOA rides in authority too. */
+function positive(q: Buffer) {
+  const { qtype } = questionOf(q);
+  const rdata = qtype === 12 ? nameBytes(instance) : qtype === 33 ? srvRdata() : txtRdata();
+  return reply(q, { flags: 0x8580, answers: [rr(u16(0xc00c), qtype, 120, rdata)], authority: [soaRR(nameBytes(domain), 300, 17)] });
+}
+
+// Controls: when the re-ask gives no verdict of its own, discover keeps #224's behaviour.
 for (const [label, negative] of [
+  ["a re-ask that is now positive (the name exists): no absence reported, and no locator from it", (q: Buffer, n: number) => n === 1 ? nxUnder(nameBytes(domain), 300, 17)(q) : positive(q)],
   ["no SOA in the reply", (q: Buffer) => reply(q, { flags: 0x8580, rcode: 3 })],
   ["a truncated (TC) re-ask", (q: Buffer, n: number) => reply(q, { flags: n === 1 ? 0x8580 : 0x8780, rcode: 3, authority: [soaRR(nameBytes(domain), 300, 17)] })],
   ["a malformed re-ask (pointer loop)", (q: Buffer, n: number) => n === 1 ? reply(q, { flags: 0x8580, rcode: 3 })

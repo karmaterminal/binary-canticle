@@ -542,12 +542,18 @@ CANTICLE_INTEROP=require node --test 'test/*.test.ts'   # fail, rather than skip
   negative answer** (c-ares rejects with `ENOTFOUND`/`ENODATA` and gives no authority section), so on those
   two the system reader asks the resolver's first server (`getServers()[0]`) the same question once more over
   UDP, with `src/dns-negative.ts`, a small `node:dgram` reader, and reads the SOA from the reply's authority
-  section. The negative TTL is then min(SOA TTL, SOA minimum), as `dns_browse.py` gives it; a TTL or minimum
+  section. **Absence is verified by one complete response from the first configured server; the earlier
+  node:dns negative is only the trigger.** Nothing of the first answer is combined with the re-ask: the
+  re-ask's own rcode, empty answer section and SOA decide, both whose zone it is and its TTL. It is a fresh,
+  self-contained verdict, not evidence of what c-ares saw, so a foreign-SOA negative followed by an own-SOA
+  re-ask is an absence, and an own-SOA negative followed by a foreign-SOA re-ask fails the call. A re-ask that
+  is positive (the name exists now) reports no absence and gives no locator; it is treated as no SOA read.
+  The negative TTL is min(SOA TTL, SOA minimum), as `dns_browse.py` gives it; a TTL or minimum
   with the top bit set is read as 0 (RFC 2181 §8), so such a negative is not cached. That reader fails
   closed: one question, no retry, no EDNS, a 1 s bound; a reply must carry the query's id and echo its
   question (others are ignored); a truncated (TC) reply is reported, never followed over TCP; and a malformed
   reply (a compression pointer that does not point back, an rdlength past the end, an odd owner label) is no
-  SOA. The SOA is used only when the re-ask gives the same negative (NXDOMAIN or NODATA) that node:dns did.
+  SOA. The re-ask's verdict is used only when it is the same negative (NXDOMAIN or NODATA) that node:dns saw.
   When no SOA is read, a negative for the service fails the call (an empty service can't be told from a
   resolver that can't see the zone), and a negative for one station's SRV or TXT makes that station enrolled
   with `unverified-negative` beside `srv-absent`/`txt-absent`: not a place to listen, and not shown absent

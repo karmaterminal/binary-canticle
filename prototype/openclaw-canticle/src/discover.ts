@@ -76,9 +76,13 @@ const within = (name: string, zone: string) => name === zone || name.endsWith(`.
 /**
  * The node:dns backend. node:dns (c-ares) rejects a negative answer with ENOTFOUND or ENODATA and never shows
  * its authority section, so it cannot say which zone's SOA the answer came under. On those two, `readNegative`
- * asks the resolver's first server the same question over UDP and reads the SOA from the reply (#217). The SOA
- * is reported only when that reply is the same negative (NXDOMAIN or NODATA); otherwise, or when the reader
- * cannot read one (no server, a timeout, TC, a malformed reply), it is `soa: null`. An absence it cannot verify
+ * asks the resolver's first server the same question over UDP (#217). One response decides: absence is
+ * verified by one complete response from the first configured server; the earlier node:dns negative is only
+ * the trigger, and nothing of it is combined with the re-ask (🪨 on #227). The verdict is that reply's own: a
+ * negative of the same kind (NXDOMAIN or NODATA) with its SOA, which Discoverer then judges (own zone, foreign)
+ * and takes the TTL from. It is a fresh self-contained verdict, not evidence of what c-ares saw. A re-ask that
+ * is positive (the name exists now), of the other kind, or unreadable (no server, a timeout, TC, a malformed
+ * reply) gives no verdict: `soa: null`, conservatively, and no re-resolve. An absence it cannot verify
  * is not an absence: on the service it is an error, and on a station's SRV or TXT it is `unverified-negative`,
  * never a locator. A timeout, SERVFAIL or any other failure is thrown as it comes.
  *
@@ -114,7 +118,9 @@ export function createSystemDns(makeResolver: () => TypedResolver = () => new Re
       let servers: string[] = [];
       try { servers = resolver.getServers?.() ?? []; } catch { /* none to ask */ }
       const read = await readNegative(name, kind, servers).catch(() => null);
-      return { negative, soa: read?.negative === negative ? read.soa : null };
+      // The verdict, rcode and SOA alike, is the re-ask's alone.
+      if (read?.negative === negative) return { negative: read.negative, soa: read.soa };
+      return { negative, soa: null }; // no verdict from one response: unverified (a station) or an error (the service)
     } finally {
       if (timer) clearTimeout(timer);
     }
