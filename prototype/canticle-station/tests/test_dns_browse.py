@@ -725,6 +725,24 @@ class NegativeAnswerTests(unittest.TestCase):
         with mock.patch.dict(sys.modules, dns):
             self.assertEqual(dns_browse.DnsPythonResolver('example.org').resolve(SERVICE, 'PTR'), Answer((), 17))
 
+    def test_negative_ttl_with_the_top_bit_set_reads_as_zero(self):
+        # RFC 2181 §8, as the TypeScript reader does: a MINIMUM (or SOA TTL) with the top bit set is 0,
+        # so the empty answer is not cached, rather than cached for the other field's value.
+        dns = fake_dnspython(self.outcome)
+        for ttl, minimum in ((300, 0x80000005), (0x80000001, 17), (0xFFFFFFFF, 0xFFFFFFFF)):
+            with self.subTest(ttl=ttl, minimum=minimum):
+                self.outcomes[(SERVICE, 'PTR')] = dns['dns.resolver'].NXDOMAIN(
+                    soa_response('example.org.', ttl=ttl, minimum=minimum))
+                with mock.patch.dict(sys.modules, dns):
+                    self.assertEqual(dns_browse.DnsPythonResolver('example.org').resolve(SERVICE, 'PTR'), Answer((), 0))
+
+    def test_control_negative_ttl_just_under_the_top_bit_is_kept(self):
+        dns = fake_dnspython(self.outcome)
+        self.outcomes[(SERVICE, 'PTR')] = dns['dns.resolver'].NXDOMAIN(
+            soa_response('example.org.', ttl=0x7FFFFFFF, minimum=0x7FFFFFFF))
+        with mock.patch.dict(sys.modules, dns):
+            self.assertEqual(dns_browse.DnsPythonResolver('example.org').resolve(SERVICE, 'PTR'), Answer((), 0x7FFFFFFF))
+
     def test_control_positive_answer_is_unchanged(self):
         dns = fake_dnspython(self.outcome)
         sid = self.cael.key_id.hex()
