@@ -51,8 +51,8 @@ contains only one emperor: the Sof Pasuq at the end" (Richter, syntax.htm, "Dist
 the verse's main division may fall at 'ole we-yored, atnach or revia, not at atnach alone (intro.htm, "The 21 Books And
 The 3 Books"). So the 21-book system has four ranks of divider, then the servants, then maqqef (§2).
 
-**Where "emperors, kings, dukes, counts" comes from.** The Latin classes are a Christian Hebraist overlay, not
-Masoretic terms. Gesenius: "The division of the disjunctive accents into Imperatores, Reges, Duces, Comites ...
+**Where "emperors, kings, dukes, counts" comes from.** The Latin classes come from a Rostock treatise of 1636, not
+from the Masoretes. Gesenius: "The division of the disjunctive accents into Imperatores, Reges, Duces, Comites ...
 originated in the Scrutinium S. S. ex accentibus of Sam. Bohlius, Rostock, 1636, and, as the source of manifold
 confusion, had better be given up" (GKC §15f n. 5). Wickes gives the same origin ("First proposed by Sam. Bohlius, in
 his Scrutinium S. S. ex accentibus, 1636") and sets the scheme aside: "this fanciful division we may also dispense
