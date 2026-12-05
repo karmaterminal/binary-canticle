@@ -415,7 +415,23 @@ Contradictory items from different stations coexist as provenance-tagged facts. 
 
 ### 6.6 Disposition frames (#51)
 
-Short-TTL disposition frames ("where I am") are ordinary items on ordinary streams. Their body schema is delegated to #51 (writer Ronan, reviewer Emeric), with the placeholder content type 9 (`application/vnd.canticle.disposition+cbor`, §9.9). This RFC makes Emeric's ten invariants normative for every class, not only disposition: I-3, I-4, I-9 (§3.4), the receiver clock rule (§14.6.3), unknown schema fails quiet (§6.2), no durable promotion by default (§6.4), local and private receptor policy (§14.6), no acknowledgement semantics (§21), and pluck only shortens visibility (§7.7).
+**Proposed amendment DP-1 (#51; Ronan, for Emeric's review).** A disposition is a station's *elected, ephemeral expression*, not a measurement of its health, presence, intent or authority. It is an ordinary ITEM on an ordinary stream, with class `ambient` (2) and content type 9 (`application/vnd.canticle.disposition+cbor`, §9.9). It is not an `advisory`, `regulatory` or `live-state` item; it cannot change receptor thresholds, contribute to accord, wake a session, or satisfy a control or consent check. A station that needs to state an operationally current fact uses the appropriate other class and contract, not this body's vocabulary.
+
+```cddl
+disposition-body = {
+  1 => 1,                         ; body schema version
+  2 => tstr .size (1..32),       ; station-defined key, e.g. "stance"
+  3 => tstr .size (1..64)        ; station-defined value, e.g. "watch"
+}
+```
+
+The body is deterministic CBOR under §9.4 and at most 128 encoded bytes. Keys and values are **opaque labels**: the protocol registers neither a mood ontology nor an intensity scale. In particular a receiver MUST NOT infer a diagnosis, urgency, consent, task priority or strength from the label or publication rate. A receiver that has not *locally* elected an interpretation MAY display the escaped, attributed labels while fresh, but MUST NOT turn them into a normalized mood. An unsupported body version, malformed body or locally unknown key/value is not a fallback disposition; it stays opaque or is ignored. Receptor subscriptions and interpretations remain private to the receiver (§14.6).
+
+The sender MUST set `expires_at − issued_at` to at most **60 s**, further bounded by the stream default and manifest/class ceilings (§6.2, §15.4); `issued_at`, `expires_at`, station/stream identity and sequence come from the signed ITEM envelope, not duplicated body fields. Repetition, relay, replay, queueing, restart and rendering inherit the same effective expiry (§14.6.3); none renews it. A receiver MAY remove the frame from its local view, and the sender MAY issue a normal PLUCK (§7.7), but neither action promises global erasure. After expiry, current presentation, local interpreted state and context projections MUST clear; separately retained forensic receipts MUST NOT feed current disposition. Missing, expired, filtered, unknown or plucked frames mean **no current expression**, never "quiet", "unwell", "offline" or an implicit all-clear (§6.3). A new expression is a new signed ITEM, not a TTL refresh of the old one.
+
+Disposition is ineligible for `keep_from_stream`, biography, profile, memory, consent or standing-authority promotion by ordinary reception. Any durable retention requires the separate, explicit, typed, digest-linked act of §6.4; an LLM session that merely heard it cannot perform that promotion. No acknowledgement or response is required, and the sender learns nothing about who received, filtered or interpreted it (§21). Sender election to publish is distinct from receiver election to listen.
+
+**Contract probes before implementation:** a 60 s frame replayed with 2 s remaining clears after 2 s; restart/cache/UI/context cannot restore expired expression; missing and unknown values remain unclassified; repeated frames do not raise intensity; a late PLUCK cannot extend life; ordinary reception cannot create a memory entry; a sender receives no listener identity or acknowledgement. These test the existing expiry and privacy rules as well as this body. This amendment specifies no transport change, station enablement, memory ingestion or vocabulary for any particular prince.
 
 ### 6.7 Findings sung live (amendment FP-1, #112)
 
@@ -897,7 +913,7 @@ stream-entry = [ stream_id: uint .size 4, head_seq: uint .size 8, trail_seq: uin
 | 6 | `application/vnd.canticle.regulatory+cbor` | §14.7 |
 | 7 | `application/vnd.canticle.root+cbor` | §8.5 |
 | 8 | `application/vnd.canticle.digest-ref+cbor` | §9.12 (doorbell) |
-| 9 | `application/vnd.canticle.disposition+cbor` | #51 (body schema pending) |
+| 9 | `application/vnd.canticle.disposition+cbor` | §6.6 (proposed DP-1, #51) |
 | 10 | `application/vnd.canticle.control+cbor` | §10.6 |
 | 11 | `application/vnd.canticle.finding+cbor` | §6.7 (amendment FP-1, #112) |
 | 12-1023 | reserved for registration in this repository | |
