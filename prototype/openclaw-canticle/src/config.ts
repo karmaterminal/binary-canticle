@@ -32,7 +32,15 @@ export type BindingConfig = {
   station: { name: string; keyId: string } | null;
   /** payloadSessions: canonical exact, non-shared session keys that may read heard text. Every other session
    * reads digests only; wildcards, prefixes and shared/main keys are not payload grants. */
-  listen: { tune: Tune[]; includeSelf: boolean; payloadSessions: string[]; subscriptions: { sessionKey: string; tune: Tune[] }[] };
+  listen: {
+    tune: Tune[];
+    includeSelf: boolean;
+    payloadSessions: string[];
+    subscriptions: { sessionKey: string; tune: Tune[] }[];
+    /** The one session that may read payload in continuing-reader mode (bc#161), and only with a host-minted
+     * canticle.continuing-reader/1 capability. Null: the mode is off, and every caller reads as before. */
+    continuingReader: { sessionKey: string } | null;
+  };
   journal: { maxEntries: number; maxBytes: number; maxAgeMs: number };
   publish: {
     enabled: boolean;
@@ -79,7 +87,7 @@ export function parseConfig(raw: unknown, mainKey = "main"): BindingConfig {
     station = { name, keyId };
   }
   const l = c.listen === undefined ? {} : obj(c.listen, "listen");
-  onlyKeys(l, ["tune", "includeSelf", "payloadSessions", "subscriptions"], "listen");
+  onlyKeys(l, ["tune", "includeSelf", "payloadSessions", "subscriptions", "continuingReader"], "listen");
   const tune = (l.tune === undefined ? ["*:*"] : strList(l.tune, "listen.tune")).map(parseTune);
   const j = c.journal === undefined ? {} : obj(c.journal, "journal");
   const p = c.publish === undefined ? {} : obj(c.publish, "publish");
@@ -153,6 +161,10 @@ export function parseConfig(raw: unknown, mainKey = "main"): BindingConfig {
   if (new Set(catalog.map((x) => x.name)).size !== catalog.length || new Set(domains).size !== domains.length) {
     throw new ConfigError("discovery: duplicate station or domain");
   }
+  const payloadSessions = l.payloadSessions === undefined ? [] : payloadSessionsOf(l.payloadSessions, canonicalMainKey);
+  const subscriptions = subscriptionsOf(l.subscriptions, canonicalMainKey);
+  const continuingReader = l.continuingReader === undefined ? null
+    : continuingReaderOf(l.continuingReader, canonicalMainKey, { payloadSessions, subscriptions, publish: enabled, ambient: ambientSubscriptions.length });
   return {
     mainKey: canonicalMainKey,
     binding,
@@ -162,8 +174,9 @@ export function parseConfig(raw: unknown, mainKey = "main"): BindingConfig {
     listen: {
       tune,
       includeSelf: l.includeSelf === undefined ? false : bool(l.includeSelf, "listen.includeSelf"),
-      payloadSessions: l.payloadSessions === undefined ? [] : payloadSessionsOf(l.payloadSessions, canonicalMainKey),
-      subscriptions: subscriptionsOf(l.subscriptions, canonicalMainKey),
+      payloadSessions,
+      subscriptions,
+      continuingReader,
     },
     journal: {
       maxEntries: j.maxEntries === undefined ? 5_000 : int(j.maxEntries, "journal.maxEntries", 100, 100_000),
@@ -222,6 +235,30 @@ function subscriptionsOf(v: unknown, mainKey: string): BindingConfig["listen"]["
     if (names.length < 1 || names.length > 16) throw new ConfigError(`${at}.tune: expected 1 to 16 station:stream patterns`);
     return { sessionKey, tune: names.map(parseTune) };
   });
+}
+
+/** listen.continuingReader (bc#161 S2): one exact, non-shared, non-sub-agent key with exactly one listen.subscriptions
+ * entry, which bounds what the capability's ceiling may name. The key holds no payloadSessions grant (that path stays
+ * the #145/#154 one), and the binding neither publishes nor delivers ambiently: this mode only pulls. */
+function continuingReaderOf(v: unknown, mainKey: string, o: {
+  payloadSessions: string[]; subscriptions: { sessionKey: string }[]; publish: boolean; ambient: number;
+}): { sessionKey: string } {
+  const at = "listen.continuingReader";
+  const c = obj(v, at);
+  onlyKeys(c, ["sessionKey"], at);
+  const sessionKey = str(c.sessionKey, `${at}.sessionKey`);
+  if (!isNonSharedSessionKey(sessionKey, mainKey) || /^agent:[^:]+:subagent:/.test(sessionKey)) {
+    throw new ConfigError(`${at}.sessionKey: expected a canonical, exact, non-shared, non-sub-agent session key`);
+  }
+  if (o.subscriptions.filter((s) => s.sessionKey === sessionKey).length !== 1) {
+    throw new ConfigError(`${at}: the key needs exactly one listen.subscriptions entry, which bounds what it may read`);
+  }
+  if (o.payloadSessions.includes(sessionKey)) {
+    throw new ConfigError(`${at}: the key must not be in listen.payloadSessions; it reads payload only with the host capability`);
+  }
+  if (o.publish) throw new ConfigError(`${at}: needs publish.enabled false`);
+  if (o.ambient > 0) throw new ConfigError(`${at}: needs delivery.subscriptions empty`);
+  return { sessionKey };
 }
 
 function payloadSessionsOf(v: unknown, mainKey: string): string[] {

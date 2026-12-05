@@ -13,18 +13,20 @@ them loop until they expire.
 | §5 Identity | Key-id = SHA-256(pubkey)[0:8]; `stream_id` = SHA-256("canticle-stream/v2" ‖ 0 ‖ name)[0:4]; collisions are refused, never rehashed (#38). |
 | §7 Carousel | Signs each item once and resends the same bytes. The expiry is absolute and never reset. A burst goes out at 0, +1, +2 and +4 s, then SAP-style loops with jitter U(2/3, 4/3) and reconsideration. Includes the fair-share regulator with a class floor, the availability ceiling and clamp reasons; supersede-by-key; pluck (a PLUCK loops until the target's expiry); refresh re-issue for keep-on-air; and ring depth. |
 | §8 Carrier-beacon | Signed beacons with per-stream `head_seq` and `trail_seq` (the lowest seq still on air, `head_seq + 1` when nothing is; amendment A1), live counts, loop and TTL contracts, `next_beacon_ms` (0 = goodbye) and ±10% jitter. A catalog that does not fit one 1 100-byte beacon at its actual encoded size rotates pages with a catalog digest. Each page is chosen from actual encoded sizes: a cyclic sweep sends the longest run of streams from a cursor that fits the frame, and the cursor moves past them. Any page holds at least as many entries as fit with every field at its CDDL maximum, so `count` is fixed at ceil(streams / that many), and every stream appears at least once in every `count` beacons however entries grow or shrink (#71; the argument is in `Station._beacon`); a station refuses a catalog whose `count` would exceed 8 (§8.4). |
-| §7.4-§7.8, §8.6 Listener | Dedup on the identity tuple: a repeat is a no-op, different bytes are an equivocation. Also sticky-pluck, supersession high-water marks, epoch regression, class capability, granted scope, binding scope (a `host` frame heard over UDP is a `scope-violation`) and per-class hop limits from the manifest, all checked before any state changes so a rejected frame is state-neutral; safety state (epochs, dedup digests, sticky PLUCKs, high-water marks) persisted atomically and re-loaded at start, by default (the CLI derives a state file and holds a lease on it; `--ephemeral` is an explicit, warned opt-out, and the library requires `state_path` or `ephemeral=True`), and the §7.8 warm-up for live-state keys, per-key dedup quotas that refuse new tuples rather than evict live ones (supersession marks have their own per-key limit, counted apart from dedup entries and scaled by how much longer marks live, a factor capped at the keyed classes' largest, 8, so a key granted finding-ref holds 8 rather than 98 times its dedup share: #67; presence keeps at most one share of streams; the beacon stream maps hold one advertised catalog, newest copy of a stream winning: #60), the §9.7 check that a PLUCK carries its held target's `expires_at` and `scope` (evidence `pluck-mismatch`), one class per `state_key` within an epoch (a change in the mark's epoch is dropped as `class-change`; §23.2 q21), and local expiry per RFC §14.6.3: clamped to the class max TTL, moved onto the receiver clock by δ̂, and never longer than the full TTL from first hearing (a PLUCK clamps to the largest class max TTL, since it does not carry its target's class). Presence covers ROOT_UNKNOWN, EQUIPPED_QUIET, EQUIPPED_SPEAKING, UNEQUIPPED_PRESENT and UNOBSERVABLE (with a `signed_off` reason). |
+| §7.4-§7.8, §8.6 Listener | Dedup on the identity tuple: a repeat is a no-op, different bytes are an equivocation. Also sticky-pluck, supersession high-water marks, epoch regression, class capability, granted scope, binding scope (a `host` frame heard over UDP is a `scope-violation`) and per-class hop limits from the manifest, all checked before any state changes so a rejected frame is state-neutral; safety state (epochs, each key's beacon mark and δ̂ samples, dedup digests, sticky PLUCKs, high-water marks) persisted atomically and re-loaded at start, by default. A beacon mark that has moved is saved within 10 s plus one tick, or once it is 8 beacons (by `bseq`) past its saved value, whichever is first (inside a receptor batch too), and a changed δ̂ at once, so after a restart a captured beacon at or below the saved mark is a duplicate, and a captured beacon above it can only add a larger δ̂ sample: a bounded crash/replay window, not a guarantee for every mark. A crash loses at most 7 beacons of mark, so it cannot replace all 16 δ̂ samples at any beacon period; 16 beacons the receiver never heard still roll the kept samples out (#175) (the CLI derives a state file and holds a lease on it; `--ephemeral` is an explicit, warned opt-out, and the library requires `state_path` or `ephemeral=True`), and the §7.8 warm-up for live-state keys, per-key dedup quotas that refuse new tuples rather than evict live ones (supersession marks have their own per-key limit, counted apart from dedup entries and scaled by how much longer marks live, a factor capped at the keyed classes' largest, 8, so a key granted finding-ref holds 8 rather than 98 times its dedup share: #67; presence keeps at most one share of streams; the beacon stream maps hold one advertised catalog, newest copy of a stream winning: #60), the §9.7 check that a PLUCK carries its held target's `expires_at` and `scope` (evidence `pluck-mismatch`), one class per `state_key` within an epoch (a change in the mark's epoch is dropped as `class-change`; §23.2 q21), and local expiry per RFC §14.6.3: clamped to the class max TTL, moved onto the receiver clock by δ̂, and never longer than the full TTL from first hearing (a PLUCK clamps to the largest class max TTL, since it does not carry its target's class). An ITEM's dedup entry is kept to that full-TTL cap, not to its local expiry, so a later rise in δ̂ cannot let its loop count as new (#175). `max_skew_ms` (opt-in, off by default so a clock an hour wrong still delivers) refuses a beacon whose clock is further off, as `clock-skew`, before any state moves; it bounds what a first join, or 16 replayed beacons of an epoch never heard, can admit. Presence covers ROOT_UNKNOWN, EQUIPPED_QUIET, EQUIPPED_SPEAKING, UNEQUIPPED_PRESENT and UNOBSERVABLE (with a `signed_off` reason). |
 | §10.4 Publisher grants | The station signs only the classes, scopes and streams its manifest entry grants, checked before a `seq` is allocated. The control socket has its own grant, narrower than the key's (`--socket-class`), and never accepts `regulatory`, `alarm` or `control`, because their op-level and typed-body checks (§10.4, §15.4) are not implemented here; `host` scope is refused because this station only speaks UDP; one station per key (an exclusive lease on the key file); epochs from a locked, fsynced counter. |
 | §11.1-§11.2 Bindings | Host-local submission over a unix socket (mode 0600, peer uid checked); UDP unicast and LAN multicast (`239.255.13.13:9999`, provisional per D22, IP TTL 1, don't-fragment). |
 | §11.2, §13.6, §15.7 Onboarding (#73) | `canticle doctor` checks Python, `cryptography` (with an RFC 8032 known answer), `stations.toml`, the manifest and the listener's UDP address, and only reports multicast. `stations.toml` locates the manifest and the listener's address. `canticle manifest verify` and `show` read the unsigned spike-0 manifest; manifests refuse small-order keys (§9.3) and key-ids that do not match their keys (§10.3). |
 | §6.7 Findings (FP-1, #112) | `canticle/finding.py`: the finding body (content type 11) and its strict reader. `canticle sing --finding` and `--body-ref`, and the control socket's `finding` and `body_ref` fields, put a keyed `advisory` finding and a `finding-ref` doorbell on air. `canticle tap` shows a finding field by field, with a host-authored line that attributes it to its signer. See [Findings](#findings-fp-1-112). |
 | §15.8 Background emitter (#58) | `canticle ambient`: paced, short-TTL items from a fixture file through the station's socket, with no model calls, capped cadence and size, and a bounded run. |
+| Local cue control extension (#147, parent #120; #152, #155) | Opt-in `station --cue-db` and `cue add/list/show/cancel/capabilities`: a private, bounded SQLite table schedules one original ambient/chatter item per elected window. An optional immutable `not_after` bounds first acceptance by the originator's absolute expiry. An optional `expected_public_key` checks the full elected signing identity before admission. Claims precede signing; uncertain results are never replayed. This local API is a prototype extension beyond the RFC §15.7–15.8 interfaces, with no new wire format. |
 | Shape-only live view (#133) | `canticle shape`: per named station, presence and beacon age; per stream, live count and newest age. Never content; no station without its owner's yes. |
 | Display grants (#137) | `canticle grant` sings a station's own yes to a display, scoped `presence` → `beacon` → `counts` → `river`; `canticle shape --display` shows only granted stations at their granted scope, and purges on revoke or narrowing. |
 | Typed beacons (#142) | `canticle beacon` sings a station's own beacon on its `beacon` stream: a versioned CBOR map of enumerated `state`/`asking`, optional `until` and up to four `refs`, never prose. `canticle.beacon.read` gives the typed shape; a missing, expired or unreadable beacon is unknown, never fine. |
 | §18.9 Web tuner (#57) | `canticle tuner`: a loopback-only synthetic-only human dashboard over one listener. Live station identity, streams, activity and payloads are never published to humans. |
 | §14.18.3 Record v1 (BC-2, #77) | `canticle/records.py`: the listener's outcomes as receptor record v1 (`hello`, `landing_state`, `frame`, `retract`, `presence`, `health`, `fatal`, `bye`) under the disposition mapping, with fixed health counters and a bounded table of unverified key ids (D34). See [Record v1 and the host daemon](#record-v1-and-the-host-daemon-bc-2-d35-77). |
 | §11.1, §14.18.2 Host daemon (D35, #77) | `canticle daemon`: the host's one UDP listener, carrying record v1 to every binding over a unix `SOCK_STREAM` socket with peer-credential checks, a two-record bootstrap per connection and per-connection isolation. |
+| §14.1 step 1, §12.2 step 4 Fair admission (#171) | `canticle/intake.py`: the host daemon reads every datagram off its socket on a thread of its own and serves them round-robin over the key, stream and source each claims, before verify and the durable save. Exact repeats of verified frames are dropped before verify, stations' buckets are debited after it, and what is lost is counted by reason. See [Fair admission](#fair-admission-before-verify-and-durable-write-171). |
 | §14.18.3 Join snapshot (BC-1b, D36, #84) | `canticle daemon` serves the opt-in join snapshot: an atomic cut at watermark *W*, presence and deliverable frames as `snapshot` records (`snap_seq` 1..n, `rec_seq` *W*), `snapshot_end`, the `min(511, free − 513)` and 1 MiB bound, and the deferred cut of #86 (wait until the live state fits, 2 s bound). See [Join snapshot](#join-snapshot-bc-1b-d36-84). |
 
 ### Public discovery catalog prerequisite
@@ -48,15 +50,68 @@ It requires separately installed `dnspython`; the station runtime dependency and
 protocol are unchanged. The command never connects to an advertised endpoint, writes DNS,
 or alters listener/static fallback state. It ignores out-of-zone instances and SRV targets;
 limits instances to 32, records/endpoints to 8 each, public names to 32 per station, and
-cache entries to 128; TTLs are clamped to 1–300 s, with empty answers cached for at most
-60 s. The cache lives for the `Browser` object's lifetime (the one-shot CLI exits after one
+cache entries to 128; TTLs are capped at 300 s, and empty answers at 60 s (a verified negative
+answer's TTL is the smaller of the SOA's TTL and minimum, RFC 2308 §5). The caps only lower a TTL:
+a TTL of 0 stays 0, so that answer is not cached and a row resting on it reports `ttl` 0, as in
+OpenClaw's `canticle_discover` (#224). The cache lives for the `Browser` object's lifetime (the one-shot CLI exits after one
 browse). `sid`, `k`, and `streams` discrepancies are reported as mismatches, not trusted.
 Only an unrevoked, uniquely named local manifest entry with explicit `public_streams` is
-included; TXT never adds a stream. `.local`/mDNS, DNSSEC validation, SRP registration, subtype
+included; TXT never adds a stream.
+
+**Enrolled is not registered (#217).** The PTR says only that the zone **enrolled** a station.
+A station is **registered**, and listed under `stations` with its `locators`, only when its SRV
+gives at least one in-zone locator and it has **exactly one TXT RR**, which by itself is a
+well-formed §13.2 record for the manifest's key: `txtvers=1`, a `sid` equal to the grant's key id,
+no `k` that disagrees, and a `streams` key. Each TXT RR is parsed alone, and keys are never merged
+across RRs, so partial RRs can't add up to a registration. More than one TXT RR is never
+registered, whatever each one holds, a valid RR beside a junk one included: §13.2 allows one record
+per instance (RFC 6763 §6.8 lets a service type allow several, and this one doesn't). Such a station
+is enrolled with `txt-ambiguous`, and its TXT keys aren't judged as reasons; every RR's `sid`, `k`
+and `streams` disagreements are still reported in `mismatches`.
+Every other enrolled candidate goes under `enrolled`, with `reasons` in place of `locators` and no
+locator at all. A lapsed lease is the case this is for: the planned sweeper removes a station's SRV
+and TXT and keeps its PTR (#217, bootstrap#1906), so such a station reads `"reasons":
+["srv-absent", "txt-absent"]`. The reasons are `srv-absent`, `no-locator` (an SRV, but no in-zone target with a
+valid port), `txt-absent`, `txt-invalid` (the other TXT keys are then not judged), `txt-ambiguous`
+(more than one TXT RR), `txtvers`,
+`sid-absent`, `sid`, `k` and `streams-absent`. `mismatches` is reported in both lists, as before.
+A `streams` disagreement alone leaves a station registered: the manifest, not the TXT, names its
+catalog. A consumer reads `stations` for places to listen and never needs to look at `enrolled` to
+stay safe. Neither list says a station is alive (§13.1); that is the carrier-beacon's. `.local`/mDNS, DNSSEC validation, SRP registration, subtype
 browse, multi-zone routing and daemon integration remain unimplemented. The host daemon's
 receptor-record socket has no local station identity, so the existing station-side
 `public_catalog` read operation is the safe local identity surface for future publication.
 The spike manifest is unsigned; operators must secure its local file themselves.
+
+`canticle dns-find --domain example.org --manifest fleet.json --where 'streams=ops.*' [--where …]`
+is the same browse, keeping only the stations that satisfy every `--where` (AND, at most 8), each
+hit with a `matched_on` list of the key, the pattern and the values that matched. The keys are the
+three §13.2 TXT keys the browse checks against the manifest: `streams` takes a glob (`*` any run,
+`?` one character, matched without backtracking) over the station's **public** stream names, and
+`sid` (16 hex) and `k` (`ed25519:<canonical base64>`) take one exact value. Predicates are US-ASCII.
+Keys are case-insensitive (RFC 6763 §6.4); values are exact, except that a key id is hex. Each
+predicate is evaluated on the manifest grant, before SRV or TXT is asked for: DNS decides only
+which enrolled names are candidates, never whether one matches, so a TXT can't add a stream or a
+key to a hit, and no TXT value is printed. `txtvers` is
+checked only as the record's version, and `carrier`, `mode`, `grp`, `mtu`, `prof` and `mfst` aren't
+checked against anything, so none of them can be searched. A station class isn't a TXT key at all.
+The output is the browse's, plus `where`, and each entry in `stations` and `enrolled` carries
+`matched_on`: a matching station that isn't registered (a PTR alone, partial records, a malformed
+TXT) goes under `enrolled` with its `reasons` and no locator, never under `stations`. That replaces
+the earlier `refused` list, which held only `txt-invalid` matches. No match is empty `stations` and
+`enrolled` lists with exit 0. A negative DNS answer (NXDOMAIN or NODATA) counts as "none" only
+under the browsed zone's own SOA (or a zone cut below it that holds the name). Under any other SOA,
+such as the root's from a resolver that doesn't serve the zone, or with no SOA, `dns-find` and
+`dns-browse` exit 1 and name the SOA owner seen (`dns_browse.ForeignNegativeAnswer`), as they do on a
+timeout or SERVFAIL (#217). The same holds for a station's SRV and TXT: a failed or foreign
+negative answer there is an error, never `enrolled`, which is only for records absent under the
+zone's own SOA. A bad predicate exits 1 before any query. `truncated` still
+means that more than 32 instances were enumerated, so a miss covers only the first 32. Matching
+sees a station's whole public catalog; `public_streams` and each `values` list stop at 32.
+`dns_browse.find(domain, predicates, manifest=…, query=…)` is the same search as a function, whose
+only I/O is the `query(name, kind) -> Answer` it is given. A tool can call it without the CLI. Its
+predicates are `KEY=PATTERN` strings or `dns_browse.Where` objects; a `Where` made directly is
+checked just as a parsed one is.
 
 Not implemented here, and still open work (see RFC-0001 §23.3):
 - relay leases for internet listeners (§11.3)
@@ -73,6 +128,10 @@ Not implemented here, and still open work (see RFC-0001 §23.3):
 - IPv6 groups, and the multicast decision of §11.2's doctor (MTU, peer beacons, the 270 s querier check, Wi-Fi and container detection, broadcast fallback, recording the binding, and its exit codes). `canticle doctor` checks the host and only reports multicast.
 
 The decoder is stricter than the RFC in two places: it rejects floats, tags and simple values other than false, true and null under every key, where the RFC forbids only floats and tags, and only under core keys 1-31; and it accepts only integer and text-string map keys at every depth, including extension values (#66), where the RFC says only that the frame map has integer keys. Finding bodies (§6.7) go through the same decoder, so both rules hold inside them at every depth, with §9.4's deterministic encoding and bounds (depth 4, 32 entries). A finding body that breaks any of them, even under a key receivers ignore, is opaque, where §6.7's CDDL admits any value under those keys.
+
+Freshness across a restart (#175) is no longer a departure: amendment RR-1, which landed with #191, puts it in RFC-0001 (§7.4, §8.2, §12.2 steps 3 and 10, D39), and the RFC now says what this code does. An ITEM's dedup entry is kept to its local expiry cap, not evicted at local expiry (§7.4). After a restart, δ̂ is the kept floor before any beacon is heard, not 0 (§8.2, §14.6.3). And the opt-in `max_skew_ms` refuses a beacon by its `wallclock` (§12.2 step 3, F-CARRIER), which nothing turns on by default. One gap remains: before `max_skew_ms` is wired into the daemon, the receptor must keep a refused beacon state-neutral in its own records too: today `records.py` counts a `clock-skew` refusal as `beacon.verified`, and record v1's fixed beacon counters (§14.18.3, D34) have no `clock_skew` slot, so that needs a record v1 amendment first.
+
+A kept δ̂ has a liveness cost, and it fails closed. If the receiver's clock is stepped forward while it is down (or a station's is stepped back), the kept floor is lower than the true offset after the restart, so honest items expire early, or are refused as `expired`, until 16 newer beacon samples roll the kept ones out; without kept samples it took one beacon. A step the other way gives a lower sample, which δ̂ takes at once.
 
 Keep-on-air is looser than the RFC: the station lets any keyed item be kept on air up to its 24 h hard cap (D3), where §7.9 holds classes other than root and aspect items to one TTL unless the stream configuration raises it. Streams have no such setting here.
 
@@ -243,6 +302,183 @@ canticle ambient --control ./room.sock --stream hymn --fixture proofs/web-lanes/
 - **Stopping.** Items already on air are not plucked; they loop until they expire naturally. The emitter also gives up after three consecutive failures to reach the station.
 - **Log.** Each tick writes one JSON line (`sing` with `seq`, `size`, `loop_ms` and the text; `breath`; `capped`; `refused`). The first and last lines record `model_calls: 0`.
 - **Sources.** Only a fixture file. A source derived from session logs would be a separate opt-in boundary (RFC §15.4, §15.8), and is not implemented.
+
+### Station-owned future cues (#147, parent #120)
+
+This optional local control extension gives an operator's original text a finite future window:
+“start in two minutes, for ten minutes.” It is disabled unless the station is started with `--cue-db`.
+The station owns the wait after the submitting client exits. There is no extra daemon, inference
+session, listener, recipient state, automatic wake or new broadcast frame. This is a publication
+scheduler; a game's durable world clock and event ledger remain separate authorities.
+
+For an already elected station key and manifest granting a `weather` ambient stream, an example
+uses loopback only and an owner-only directory. Paths below are placeholders for operator-owned
+files; the commands do not provision a host or grant publication authority:
+
+```sh
+install -d -m 700 /path/to/private-cue-run
+canticle station --key /path/to/room.key --manifest /path/to/fleet.json \
+  --stream weather:ambient:600:600 --to 127.0.0.1:9999 \
+  --control /path/to/private-cue-run/station.sock \
+  --cue-db /path/to/private-cue-run/cues.sqlite
+```
+
+From another terminal while that station runs:
+
+```sh
+canticle cue add --control /path/to/private-cue-run/station.sock \
+  --id afternoon-rain --stream weather --text "Rain begins on the workshop roof." \
+  --in 120 --for 600 --loop normal
+canticle cue list --control /path/to/private-cue-run/station.sock
+canticle cue show --control /path/to/private-cue-run/station.sock --id afternoon-rain
+canticle cue cancel --control /path/to/private-cue-run/station.sock --id afternoon-rain
+```
+
+#### Originator expiry and delayed first acceptance (#152)
+
+For an independently committed event, the originator may already have an absolute freshness end.
+Submit the same immutable request on every transport retry; do not recompute a new relative `--for`.
+The optional `--not-after-ms` / control field `not_after` is **Unix UTC milliseconds**, an integer from
+0 through 9,007,199,254,740,991 (the largest exactly representable JSON integer for JavaScript clients).
+Booleans, floats, strings and null are refused. Existing `--in` and `--for` remain required integer
+seconds with their existing bounds. Without `not_after`, the relative API and persisted request identity
+are unchanged.
+
+The station binds `id`, text, stream, `in`, `for`, loop and the original `not_after` together. On first
+acceptance it sets `starts_at = now + in * 1000` and
+`ends_at = min(starts_at + for * 1000, not_after)`. If the bound is absent, `ends_at` is the relative end.
+A replay of the identical request returns that same row, even after its deadline, cancellation or
+restart. Adding, removing or changing the bound under an existing ID is refused. The full requested
+`for` must still fit current TTL ceilings at creation and dispatch; the cap cannot bypass that check.
+The signed ITEM expires exactly at the stored `ends_at`; delay never extends the originator's bound.
+
+A first request received after its end, with at most the 100 ms expiry margin remaining, or whose
+deadline leaves no playable interval after its requested start, is durably recorded as `missed`
+without claiming or singing. Its receipt can therefore have `ends_at <= starts_at`: that records an
+impossible/elapsed window, not permission to play late. A normal pending request can also become
+`missed` on a later worker tick. Query metadata includes `not_after` (null for the relative form).
+All existing claim, cancellation, clock-regression, restart and unknown-outcome rules below apply.
+
+The optional field is part of this documented **local prototype control extension**, not a frame-v2
+or receptor-record amendment. It narrows publication lifetime under RFC I-3 and §7.3; it creates no
+receiver wake, grant or delivery promise. Compare UTC clocks before using an off-host originator;
+an absolute timestamp does not establish clock synchronization. Commit a game's world event first,
+then project it: do not schedule future world assertions in the station while that world may pause.
+
+An adapter can fail closed before submitting any text by querying the elected station's control socket:
+
+```json
+{"op":"cue_capabilities"}
+```
+
+The response is:
+
+```json
+{"ok":true,"capabilities":{"schema":"canticle-cue-control/1","absolute_not_after":true,"exact_station_public_key":true,"timestamp_unit":"unix_ms","max_not_after":9007199254740991}}
+```
+
+`canticle cue capabilities --control /path/to/private-cue-run/station.sock` provides the same probe.
+An older scheduler returns an unknown-operation error; a station without `--cue-db` returns scheduling
+disabled. Neither response authorizes dropping the bound or falling back to an ordinary `sing`.
+For submission, use `cue_add` with `in: 0`, the original bounded `for`, and `not_after` copied unchanged
+from the originating event. CLI example (the number is deliberately a historical fixture, not a live
+deadline):
+
+```sh
+canticle cue add --control /path/to/private-cue-run/station.sock \
+  --id town-fixture-event-7 --stream weather --text "Fixture: the committed weather is rain." \
+  --in 0 --for 60 --not-after-ms 1790000060000
+```
+
+#### Exact station identity at admission (#155)
+
+A `public_catalog` read identifies the process that answered that connection. A later connection to
+the same pathname can reach a replacement station, so catalog inspection alone is not authority to
+publish as that station. A publisher that pins an elected station must require
+`cue_capabilities.exact_station_public_key: true` and send `expected_public_key` on every `cue_add`.
+The CLI spelling is `--expected-public-key HEX`. Its value is exactly 64 ASCII hexadecimal characters,
+encoding the full 32-byte Ed25519 public key; either hex case is accepted. Null, other types, whitespace,
+prefixes, wrong lengths and non-hex characters are refused.
+
+The serving station compares all 32 bytes to its own signing key **before** a cue lookup, a clock
+watermark update, a database write, a claim or a signature. A mismatch returns an error with no cue
+or stream-sequence side effect, including when the ID already exists. This is a local admission
+precondition, not a key import, grant or trust source. It does not change signed frame bytes, the
+receptor contract or the request's existing idempotent payload identity: the entire cue database is
+already bound to the station's full public key. A matching field may therefore be supplied when
+retrying an old cue, while a wrong field is always refused. Omitting the field retains the existing
+local operator API; adapters needing an exact signer must not omit it on fallback.
+
+The field is part of the documented local prototype control extension under RFC §5.1 and I-11.
+It protects against accidental connection to another conforming station after socket replacement;
+it is not authentication of a malicious same-user process or an OS sandbox. A station without this
+capability must not receive the protected add. An unsupported-field refusal must not be retried with
+the expected key removed.
+
+`ok: true` means the cue row was stored or recovered. Check its `state`: `pending` is queued;
+`accepted` is local carousel acceptance; `missed` is never submitted because its window ended;
+`refused` failed authority before claim; `unknown` retains an uncertain claim; `interrupted` records
+an acceptance whose carousel is no longer running; `cancelled` and `ended` retain their existing
+receipts. A connection failure is an unknown control outcome until the same ID can be inspected or
+the identical request recovered. No state proves reception by a prince. IDs remain retained at the
+existing table bound; clients must not recycle them into new announcements.
+
+- **Authority and scope.** The same UID-restricted Unix control socket is used. Cues accept original
+  elected text only, on a configured `ambient` or `chatter` stream with LAN scope. Unsupported fields
+  are refused. The fresh manifest entry, stream, class, LAN grant and startup socket ceiling are checked
+  at creation and dispatch. Active cues are checked again on worker ticks; a missing/revoked/unreadable
+  grant stops that cue's local loop. This does not change the ordinary `sing` path's startup grant.
+  No OpenClaw/Claude publication tool, derived-speech permission, source capture, trust enrollment or
+  prince election is added. Do not pipe heard material into this operator API.
+- **Time and TTL.** The station converts `--in` and `--for` to absolute Unix milliseconds once. The
+  same ID plus the same request returns that original window; changing its text, stream, timing or loop
+  under the ID is refused. Use cancel plus a new ID to revise. A delayed valid start has less remaining
+  TTL and reports `late_start_ms`; it keeps the exact original `ends_at`. A missed window (or at most
+  100 ms remaining, the carousel's expiry margin) is never played. The full requested duration must fit
+  the effective **stream default TTL**, stream maximum and class maximum both at admission and dispatch.
+  There is no silent shortening to a smaller configured TTL. A ten-minute cue therefore uses ambient
+  with an adequate default, as above; chatter's class maximum is only 300 seconds.
+- **One identity.** A cue attempts one `Station.sing`. Its existing carousel repeats are byte-identical
+  and keep the original epoch, sequence, issue time and expiry. The queue does not use `keep_on_air`
+  refresh or mint new evidence on each repeat. `accepted` means the local carousel accepted it; UDP
+  transmission, receipt, encounter, assent and emotional intensity are not established by that state.
+- **Recovery.** The SQLite claim is committed before signing. State is `pending → claimed → accepted`,
+  or a visible `refused`/`unknown` outcome. An exception after the claim is conservatively `unknown`,
+  even if the adapter might have accepted it. Neither ambiguous claims nor past acceptances are sung
+  again. On restart, pending future windows remain eligible; claimed outcomes become `unknown` and
+  past acceptances become `interrupted`, because the old carousel was volatile. Their stored receipts
+  remain available. A failure to persist the tick's result terminates the worker/station rather than
+  continuing to poll an unrecorded acceptance. This trades possible missed cues for avoiding blind
+  duplicate publication; it is not an exactly-once delivery claim.
+- **Cancellation.** Before claim, cancel persists `never_submitted`: zero ITEM transmissions for that
+  cue, while ordinary station carrier beacons may continue. An active cancel records intent before
+  asking `hush` to remove the exact station epoch/stream/sequence/state-key item. Success stops the
+  local ITEM and accepts a PLUCK for its remaining original lifetime. If `hush` refuses or its outcome
+  is uncertain, the guarded owned ITEM is still removed locally and that uncertainty is reported;
+  no automatic PLUCK retry occurs. Receivers can miss the PLUCK and retain already received content
+  until their own expiry rules apply. A cancellation cannot erase context or prove remote erasure.
+  A new epoch's matching sequence is never mistaken for the earlier cue.
+- **Bounds and storage.** Delay is 0–86,400 seconds, duration 1–3,600 seconds within the TTL ceiling,
+  text at most 800 UTF-8 bytes, and the table at most 1,024 rows including completed receipts. Each
+  tick attempts at most one new cue, with at least one second between claims (at most 60 per minute).
+  There are no sleeping per-cue tasks or network waits in the tick; bounded local SQLite/manifest work
+  is serialized with station mutation. The database is bound to the full station public key, must
+  reside in an owned mode-0700 directory, is mode 0600, and is exclusively leased to one process.
+  It contains the queued text; inspection responses expose only metadata, byte count and digest.
+  `cue list --limit 1..32 --after ID` paginates; use its `next_after` value. IDs are never automatically
+  recycled. Retain completed receipts and elect a fresh run database at capacity. Key rotation also
+  needs a fresh database. The text argument is visible to local process inspection; sensitive content
+  should not be put in a command line, and this is not a secret store.
+- **Clock regression.** A recorded high-water wall time holds new cue creation/dispatch if the wall
+  clock steps backwards. Active owned cues stop locally instead of extending their playback during
+  the regression. Pending windows may resume after the clock catches up if their original end has
+  not passed. The watermark is persisted at claims/creation/cancellation and at most once per second
+  on ticks; already accepted cues are never resumed after a process restart.
+
+This deliberately small slice has no recurring rules, mutable cue edits, log-reading beacon,
+model-generated event selection or continuity repair. Those can submit independently authorized,
+bounded original cues later. The local `cue_*` API and SQLite format are an explicitly documented
+prototype extension to RFC §15.7–15.8, not new standardized agent tools or a stable product interface.
 
 ### Human-facing metadata dashboard (#57, RFC §18.9)
 
@@ -429,9 +665,10 @@ record per line.
   and the first `landing_state`, then the socket. A failure emits `fatal` (`state_locked`, `manifest_invalid`,
   `state_corrupt`, `state_not_durable`, `bind_failed`, `socket_failed`) and exits 1. SIGTERM or SIGINT emits
   `bye`, waits up to 2 s for it to reach each connection, closes them and removes the socket.
-- **Durable publish (write-ahead, #79 review).** Each datagram and each tick is one batch. The records it
-  implies are held, the safety state is saved (one atomic replace), and only then are the records numbered and
-  sent. If the save fails, none of that batch is sent, retracts included, and no `rec_seq` is spent. The run
+- **Durable publish (write-ahead, #79 review).** Each tick, and each turn of at most 48 datagrams (group commit,
+  #171), is one batch. The records it implies are held, the safety state is saved (one atomic replace), and only
+  then are the records numbered and sent: nothing a datagram says counts as received until the save that covers
+  it has landed. If the save fails, none of that batch is sent, retracts included, and no `rec_seq` is spent. The run
   then ends: `fatal` with reason `state_not_durable` (an error elsewhere in the record path ends it the same
   way, reason `internal`), up to 2 s for it to reach each connection, then exit 1, with no `bye`. This
   follows the RFC rather than limping on: a receptor's `health.state` is only `ok` or `degraded`
@@ -442,6 +679,11 @@ record per line.
   reconciles it (below).
 - **Output.** Records go only to the socket: `frame` records carry item text (RFC §19.7). `hello`, `fatal` and
   `bye` are copied to stderr.
+- **Metadata socket (#201).** A second socket, `daemon.metadata.sock` beside `daemon.sock` by default
+  (`--metadata-socket PATH`; `--no-metadata-socket` serves none), carries every record as its metadata projection
+  only: [The metadata-only socket](#the-metadata-only-socket-201-not-in-the-rfc). It is made and checked as the
+  first one is (same directory rules, mode 0600, `--allow-uid`), with the same queue rules and a cap of its own: at
+  most 16 metadata connections, beside the full socket's 16, so metadata readers cannot lock a binding out.
 - **Inbound.** A peer's first line may be a join-snapshot request ([Join snapshot](#join-snapshot-bc-1b-d36-84)). Publishing over the socket
   (sing/hush, §15) is not in this slice: every other line a peer sends is read, counted
   (`health.snapshots.ignored`) and discarded. End of stream from a peer closes its connection (a half-closed
@@ -481,9 +723,16 @@ and unverified reason; the unverified key ids, at most 16, kept by space-saving 
 and the `error` it may overcount by, and `other` for what no listed id accounts for); dedup occupancy; beacon age
 per manifest key; `last_datagram_at`; records emitted and dropped and connections closed; and `state` `ok` or
 `degraded` with `no_datagrams` (none for 30 s), `records_lost` (a connection dropped a record since the last
-`health`) or `clock_skew` (a station's δ̂ beyond 5 s). The receptor keeps which tuples it surfaced, and which
+`health`), `clock_skew` (a station's δ̂ beyond 5 s), `socket_drops` (the kernel dropped a datagram at the socket
+since the last `health`) or `datagrams_refused` (the intake refused one that claimed a listed key). The host
+daemon's `health` also carries what was lost before it was heard, in two optional additions (#171):
+`records.socket_dropped`, the kernel's drop count for the daemon's socket, exact; and `receive`, the intake's
+fixed counters (`read`, `repeats`, `copies`, `verified`, `unverified`, `reserved`, the checks the newcomers' slice
+paid for, `queued`, `known`, `displaced` and `lapsed`, the sources that gained a share of their own, those that lost it to a
+newer one and those whose lease ended, and `refused` by reason).
+`records.dropped` keeps its meaning: records dropped for a connection. The receptor keeps which tuples it surfaced, and which
 keys it quarantined, in the listener's state file (`"receptor"`), written with the listener's guards in one
-atomic replace per datagram. At start, after `hello` and before the first `landing_state` (so before any
+atomic replace per batch. At start, after `hello` and before the first `landing_state` (so before any
 connection is served), `Receptor.reconcile` retracts every surfaced tuple the persisted guards say is withdrawn:
 key revoked or gone (`revoked`), key quarantined (`quarantined`), a sticky PLUCK on it (`plucked`), a newer
 supersession mark (`superseded`) or local expiry passed (`expired`). It is idempotent (#79 review).
@@ -499,6 +748,12 @@ lower-epoch tuples as above. `canticle listen` behaves as before; `canticle tune
 - `landing_state` never changes on its own: there is no MUTE (§10.6), circuit breaker (§14.8.3) or
   modulation (§14.7) here. It is always `mute: null`, `breaker: "closed"`, `modulation: []`;
   `Receptor.set_landing` is the hook, and only tests call it.
+- **Fair admission is ahead of the RFC (#171).** §14.1 puts the per-key rate among the cheap checks, before crypto,
+  and dedup after it. The daemon debits a key only after its signature verifies, and drops exact copies of verified
+  frames before it. §7.4 and §10.9 hold as written (a repeat is still a counted no-op). The per-source and per-key
+  queues are step 1's "per-key and per-source rate", with sizes the RFC does not give; so are the newcomers' slice and
+  the lease of a known place. `health` has two optional
+  additions and two reasons that §14.18.3 does not list. An amendment has to say all of this, or the code goes.
 - `quarantine_strengthen` / `quarantine_rescind`: reserved in the RFC, not emitted. A local quarantine has no
   rescind here; it lasts until the daemon's state is removed with the daemon stopped.
 - Revocation retracts only at start: the daemon does not reload its manifest while running.
@@ -518,6 +773,108 @@ lower-epoch tuples as above. `canticle listen` behaves as before; `canticle tune
 - The stdout child-process transport of §14.18.2 is not a separate command: only the daemon carries records.
 - Mixed-host proof cases (4) and (6) need a harness binding and OC-0, and are not run here. Case (1) is shown
   with sockets in one test host (a second daemon and a `canticle listen` both fail to bind), not with `ss`.
+
+### Fair admission before verify and durable write (#171)
+
+Served in arrival order, with a durable save per new item, a flood of anything starved every quiet station, and
+nothing said so (#171, finding 1). `canticle/intake.py` decides which datagram is worth a verify and a save:
+
+- **Read everything, decide in microseconds.** A thread takes datagrams off the socket with `recvmmsg(2)` and only
+  places each one: in a bounded queue, among the repeats, or among the refused. It holds no state a sender can
+  grow: a queue exists only for a key and a stream the manifest lists. Everything else shares: a listed key's
+  other streams one queue, and all datagrams that name no listed key (or are not frames) one queue of 64,
+  examined at 500 a second. Its notification is a level trigger: at most one intake turn is posted or running in the
+  event loop, whether the reader, the turn before it or the retry timer posted it, and that turn keeps scheduling
+  itself, behind the connections' writers, while the ready set is non-empty. Reader batches therefore cannot build a
+  second event-loop backlog ahead of client publication, nor put the next turn ahead of the writers of the last (#177).
+- **An exact repeat is dropped before verify.** A datagram whose SHA-256 is that of a frame already verified and
+  accepted in this run is counted (`receive.repeats`, and `duplicate` as before) and dropped: no verify, no save, no
+  debit. It still refreshes its stream's presence and the on-air item's count, as a repeat heard does. The digest is
+  recorded only after the signature verified and the save that covers the frame landed, so no claim (a key, a seq)
+  reserves anything. A frame refused at steps 3-4 is not recorded, and its next copy is judged again. One digest per
+  live dedup entry, until the item's local expiry, so the listener's per-key quotas bound them, plus the latest 64
+  beacons of each key. A restart starts with none, so the first copy after it resurfaces.
+- **Round-robin at three levels.** Over the claimed keys, over a key's streams, over the sources claiming a stream. A
+  source is the IPv4 address *and* UDP port the kernel gives as the datagram's sender (`sockaddr_in`; `_Mmsg` and
+  `KeyQueue.source` in `intake.py`), per listed key: two ports of one host are two sources. So a quiet key waits behind one datagram of a flooding key, a quiet stream behind one of its own station's
+  flooding stream, and the station itself behind one of a forger. Within a stream, the sources new frames of the
+  key last verified from (at most 4, the known sources) get every other turn, however many others claim it. Those others queue apart too,
+  16 ports of a host and 64 in all, and the rest share 64 lanes by a salted hash. Their places per stream are a pool of
+  256, and when it is full the longest queue gives one up: a flood can fill the pool, but a source that queues apart
+  still gets a place and its turn.
+- **Who pays.** A frame that verified and was new debits its key's bucket (16 a second, burst 64) and its stream's (12
+  and 48, below the key's, so siblings have room); beacons have their own (8 and 16). A check that comes to nothing
+  is charged to its source: each of those 4 sources may spend 1 000 of them a second, all other sources claiming
+  the key share 1 000, and everything together may spend 2 000, strangers of all keys 1 500 of them, beside the slice's 500 (next). That covers a forgery, and a replay that verifies and
+  changes nothing: an old beacon (it has no expiry, so it verifies whenever it is replayed), or a frame refused at steps
+  3-4, which costs ten, because it makes a record each time. So neither spends the station's bucket.
+- **A slice of the checks is reserved for newcomers, per key** (#173's newcomer recovery; the order is 🍃's and 🌫's). Beside its queues a listed key has
+  one slot, where a source that has no known place has a claim on one of its datagrams, when others already wait in the stream that claims. The datagram
+  waits in its lane as before, and whichever comes first serves it; what a lane refuses or sheds still waits in the slot. The slots are
+  served in turn over the keys, 500 checks a second on a bucket of their own, in 16 places of a turn beside the queues' 32. Strangers pay for it: of the daemon's 2 000
+  their queues have 1 500, so what strangers cost is 2 000 as before, and an established station loses no turn to it.
+- **In a key's turn there are three tiers.** Sources that were not tried come first, in the order they came. Those that were tried and did not fail come behind them, in
+  turn: a replay (an old beacon verifies for ever), a source whose last frame was admitted, one that lost its known place. Those whose frame failed come last. One turn in four is for one that was
+  tried, the two kinds in turn, and they have a quarter of the slice's checks, whatever else is idle: the same forgers are not checked over and over. Nothing but a frame admitted as new moves a source up, and then to the second tier; a replay leaves a failure as it is. A key
+  remembers the latest 256 sources that were tried, for twice the rounds it takes to try them all; a flood that opens a new port for every datagram
+  turns that memory over in 0.2 s (256 at 1 500 checks a second), and a source is then untried again. What a source has waiting in the slot takes the tier its marks
+  give whenever the source sends another datagram (a copy of one that waits in its lane is not looked at): its marks may have ended, or been forgotten, while it waited,
+  or the tier may have had no room when it was marked (🍃, #178). Being tried is evidence against a frame, and no proof against its source. So a
+  newcomer is checked within **(S + 1) rounds of the keys, K/500 s each (a third more where tried ones wait), whatever the flood's rate**, S being the sources of its own
+  key that are not tried yet: 0 where its key is not forged, and each costs its turn once. That holds for at most 63 sources that start with it, and for 256 that
+  stay. An echo of a frame that waits takes no slot, and a known source's copy stands for a slot's. A verified ITEM or PLUCK out of a slot that
+  changes nothing costs its key's tried sources nine turns, and nobody else. A key or a stream that can't be served keeps its turn, so nothing that is served
+  meanwhile comes between. `receive.reserved` counts what the slice checked.
+- **A known place is a lease.** It ends 60 s after the daemon first verified the newest frame that its source delivered: the clock is the
+  daemon's monotonic one, and having nothing waiting means nothing. An exact repeat from a source that has a place renews it up to the
+  age of the frame it repeats and no further, so a source that stopped and replays one cached frame keeps its place no longer than if it were silent. A repeat
+  never gives a place. A new frame displaces the source whose last new frame is the oldest, as before. The end of a lease is counted
+  (`receive.lapsed`). A station that sends nothing new for 60 s (60 of the default beacons) is a stranger again. None of it authenticates a source.
+- **Beacons are timed when they arrive**, not when their turn comes, so the clock offset (§8.2) absorbs no queueing.
+- **A copy takes no second place.** The same bytes already waiting in the same queue get the same verdict, so a copy is
+  counted (`receive.copies`) and not queued. It is neither a repeat (nothing has verified yet) nor refused.
+- **What is counted.** `receive.refused`: `unlisted` (the shared queue was full), `unverified` (the source's budget for
+  failed checks was spent), `over_rate` (the key or the stream was over its rate), `backlog` (the daemon was behind).
+  Socket drops are the kernel's (`SO_RXQ_OVFL` on what is read, `SO_MEMINFO` at each `health`) and are never mixed
+  with these. Refusing `unlisted` datagrams does not degrade `health`: no station lost anything by it. `receive.known`
+  and `receive.displaced` count the sources that became known and those a newer one displaced: an established station
+  that loses its share shows there even when none of its datagrams was refused.
+- **What churning sources can do is bounded.** A key has at most 4 known sources and 64 strangers (16 a host), and 64 lanes
+  for everything else. A stream's queue holds at most 256 datagrams of strangers and, per known source, 64 (or what it had
+  waiting when it became known, at most 256): 1 280, of at most 1 100 B each. A displaced source's datagrams go to the
+  strangers' 256, and what does not fit is refused as `backlog`. A pick looks at each lane of a stream once at most. The
+  tests are `ChurnTest` (`test_intake.py`) and `SourceChurnTest` (`test_fair_admission.py`); measured in
+  [`reports/measurement/2026-11-23-fair-admission-rerun/`](../../reports/measurement/2026-11-23-fair-admission-rerun/README.md).
+
+What it does not do:
+
+- **A source is never trusted.** It admits and refuses nothing (I-11); it only picks a queue. Scheduling by source
+  narrows the threat model; it does not give a station R3's guarantee against a forger at its own source. **An exact-source
+  spoof is a FAIL, outside the supported guarantee:** a sender that spoofs the station's exact address and port shares the
+  station's own queue and budget. Up to 1 000 forgeries a second (or 100 replays of what is refused) cost it nothing, and
+  beyond that each of its frames is verified only as often as chance picks it among them. Other keys are unaffected and the refusals are counted, but nothing before the
+  signature can tell the two apart. Source binding would help only as far as the switch enforces addresses, and a
+  house MAC only against senders without the house key (RFC §10.2). Neither is here, and neither replaces the
+  signature.
+- **The first to be heard with a new frame has the share.** A relay without a key whose copies of a station's frames are
+  heard before the station's own, from a new port each, displaces the station from its key's 4 known sources, and it is
+  then a stranger in any flood: **a FAIL, outside the supported guarantee.** `receive.displaced` counts it. A relay that
+  is heard after the station displaces nothing.
+- **A station that is still a stranger, among many.** Until one of its frames verifies from a new source (a cold
+  start, or its restart on a new port) it competes with every other stranger claiming its key. **A flood that forges its own key and
+  opens a new port for every datagram is a FAIL, outside the supported guarantee**, and so is one from more sources than the key can hold demoted: each copy of the station's
+  is verified with chance (1 000 + 500) / the flood's rate at best, and no deadline follows. Other keys' newcomers are unaffected. What follows was measured on
+  #173 before the slice (above); the rows with it are in `reports/measurement/2026-11-24-newcomer-recovery/`. Flooded at 20 000 a second from 12 or 40 ports of its own
+  host, its first valid frame was admitted within 0.1 s; from 200 ports its first items came up to 16 s late in one run,
+  and in five others its first frame took up to 1,065 ms and its items up to 2,015 ms, a FAIL of the ≤1 s / ≤2 s deadline
+  declared for pass 3; from a newly opened socket per datagram its first valid frame took up to 14 s and its
+  items up to 25 s: **a FAIL of the rows' 4.5 s bound**, and worse than before #171, when a whole core spent on checking
+  admitted the first one within 0.1 s at that rate.
+- **The caps are fixed.** They do not follow a station's declared `b_station` or `b_stream` (§7.5), which its own key
+  could raise at will, and the spike's manifest has no budget field. A station run well above the 16 kbit/s default
+  is held to 16 new frames a second.
+- **The reader can be outrun.** Then the kernel drops, whoever sent it, and `socket_drops` says so.
+- `canticle listen` and `canticle tuner` still hear in arrival order.
 
 ### Join snapshot (BC-1b, D36, #84)
 
@@ -563,6 +920,62 @@ binding that wants the run's current state sends, as its first line on the socke
 - **Counters.** `health.snapshots`: `requested`, `served`, `truncated`, `deferred`, `closed` (the connection
   ended before its snapshot was written, or its deferral ran out) and `ignored` (inbound lines not served).
 
+### The metadata-only socket (#201, not in the RFC)
+
+For a reader that must learn that something was heard and never what: an absence watcher
+(temporal-thornfield-frond#70) reads "canticle metadata, never the text". Filtering in the reader cannot give that,
+because the reader would still be sent the record. So the daemon does the projection (`canticle/metadata.py`),
+before any byte is queued for a connection on the metadata socket:
+
+- **What a metadata connection is sent.** Every line has `v: "canticle-receptor-metadata/1"` (it is not record v1:
+  record v1's required fields are missing), with the full record's own `type`, `rec_seq` and `run`, so the
+  bootstrap, the join snapshot and the gap rules work as in [Join snapshot](#join-snapshot-bc-1b-d36-84). Then, by
+  type, only these fields:
+
+  | `type` | Fields besides `v`, `type`, `rec_seq`, `run` |
+  |---|---|
+  | `hello` | `metadata_only: true`, `join_snapshot`, `manifest_sha256` |
+  | `landing_state`, `bye` | none |
+  | `frame` | `ref`; `station` as `{name}`; `stream`; `class`; `scope`; `frame` as `{epoch, stream_id, seq, kind}`; `times` as `{issued_at, expires_at, heard_at, local_expiry_at, offset_ms}`; `admission`; `disposition`; `dedup` |
+  | `retract` | `ref` (the withdrawn item's), `reason` |
+  | `presence` | `ref`, `station` as `{name}`, `state` |
+  | `health` | `state`, `reasons` (any of `records.HEALTH_REASONS`: `no_datagrams`, `records_lost`, `clock_skew`, `socket_drops`, `datagrams_refused`), `last_datagram_at` |
+  | `snapshot` | `snap_seq`, `entry` as `{frame: …}` or `{presence: …}`, projected as the rows above |
+  | `snapshot_end` | `watermark`, `count`, `truncated`, `omitted` |
+  | `fatal` | `reason` |
+
+  Each kept word is checked against its closed set and is sent as `null` if it fails. The sets are imported from where
+  the words are made, never copied: admissions, dispositions, retract and health reasons from `records.py`, presence
+  states from `Listener.PRESENCE_STATES`, classes and scopes from `ids.py`; a test checks that every health reason
+  `records.py` appends and every presence state the listener returns is in them. A stream name must match the §5.3
+  grammar. A station name must be one of the manifest's names and not the record's own key id: the listener names a
+  station that has left the manifest by its key id, and that goes out as `null`.
+- **What it is never sent.** Body (text or base64), purpose, state key (for a finding, its incident name), lens,
+  intensity, flags, hop, lineage, body reference, key ids, idems, the frame's hash and size, `reasons`,
+  `versions`, `gap`, `principal`; from `hello`, the pid, bind address and versions; from `landing_state`, its
+  fields; from `health`, its counters, the unverified key table, dedup occupancy, beacon ages per key, the
+  quarantined keys and the record and snapshot counters; from `fatal`, its detail.
+- **`ref`.** An item is named by 16 hex digits of HMAC-SHA-256, under a key the daemon draws at start and never
+  sends, over its idem; a presence row likewise over its key id. A `ref` is stable for one daemon run, so a
+  `retract` names the item it withdraws, and it is not a key id. A new run has new refs, and a reader rejoins with
+  a fresh snapshot anyway.
+- **Refused records.** A record type with no projection, or a record the projection cannot read, is written to no
+  metadata connection: every metadata connection is closed (`closed_projection_error`) and nothing of the record
+  is sent or logged. Full connections are not affected. A failed projection inside a join snapshot closes that
+  connection only, as any error at the cut does.
+- **The request.** A metadata connection asks for its snapshot with the same line as a binding,
+  `{"op":"join_snapshot","v":"canticle-receptor-record/1"}`.
+
+What this does not bound: the daemon itself holds and verifies the whole record; the full socket is unchanged; and
+any process with an allowed uid can still connect to the full socket. The metadata socket keeps payload out of a
+process that only connects to it, such as `canticle tap --metadata-only`. It does not stop a process of the same
+uid that chooses to read the full socket (a reader under its own uid, allowed on the metadata socket only, would
+need a socket directory of its own; not built). `canticle shape` still reads the full socket (it uses `tap`'s full
+view) and projects afterwards.
+
+This is a departure: RFC-0001 has no metadata socket, and §14.18 (record v1, the binding socket) is unchanged by it.
+Making it normative would be an amendment.
+
 ### Hearing through the daemon: `canticle tap` (#96)
 
 ```sh
@@ -595,6 +1008,33 @@ stream as a binding must (*Joining a run*), and prints:
 carries `untrusted: true`, the §14.13 notice and `sig` (from the record's admission). `--unsafe-raw` (with
 `--json` only) prints the daemon's records as received, for debugging; never hand that output to a session.
 
+`--metadata-only` (with `--json` only, never with `--unsafe-raw`) connects to the daemon's
+[metadata socket](#the-metadata-only-socket-201-not-in-the-rfc) (`--metadata-socket`, default
+`daemon.metadata.sock` beside `--socket`) and never to the full one, so the tap process is sent no body, purpose,
+state key, lens, lineage, body reference, key id or idem. If there is no metadata socket (a daemon older than #201,
+or one started with `--no-metadata-socket`) it exits 1 with `no_metadata_socket` and does not fall back to the full
+socket.
+
+It sends nothing until the connection has opened with a metadata hello. It reads that first line one byte at a time,
+so nothing after it is read out of the kernel's buffer, and sends the join-snapshot request only if it is a
+`canticle-receptor-metadata/1` `hello` with `metadata_only: true`. Anything else (a record v1 hello, a line that is
+not JSON, a connection closed first) ends with exit 1 having sent nothing: `not_metadata_socket`, or `refused`. A
+`--metadata-socket` that is the full socket (the same path once resolved, or the same device and inode) is refused
+before connecting. After the hello, any line that is not a metadata record is a malformed stream (exit 2).
+
+It prints each item as `ref`, station and stream names, `class`, `scope`, `epoch`, `seq`, `stream_id`, `kind`, the
+issued, expiry, heard, local-expiry and offset times, `admission`, `disposition`, `dedup`, `sig`, and `eligible` with
+`ineligible` (`signature`, `not_surfaced` or `carried`, the first that applies); presence is the station's name and
+state. Followed changes are built field by field too: an item, `withdrawn` as `ref`, `reason`, station and stream,
+`presence`, `health` as `state` and `reasons`, `records_lost`, and `bye` or `fatal` with its reason. It is for a
+watcher that must read that something was heard, never what (an absence watcher, temporal-thornfield-frond#70).
+Metadata-only is never unverified: the host daemon verifies the full signed frame before it projects the record
+(§14.1), `sig` is `valid` only when the admission is `verified`, and anything else is `eligible: false`,
+`ineligible: signature`.
+
+In every mode, an error about a malformed record names what is wrong with its shape (a type outside the closed list
+reads *unknown*) and never quotes the record.
+
 With `--follow` it then prints new items, `[canticle:withdrawn]` (pluck, supersession, expiry), presence and
 health changes, `[canticle:records-lost]` on a live gap, and `[canticle:ended]` when the daemon says `bye` or `fatal` or the connection closes. A
 daemon restart ends the connection (exit 3); run `tap` again to join the new run with a fresh snapshot, so
@@ -608,7 +1048,8 @@ one-shot `tap` prints its summary right after the join snapshot, before any gap 
 
 It binds no port, writes no state, publishes nothing and wakes nothing. Each connection is its own cursor in
 the daemon, so a tap cannot advance or disturb another binding's view; the daemon's `SO_PEERCRED` check
-decides who may connect. Exit status: 0 ok; 1 no socket, refused or timed out; 2 a malformed stream; with
+decides who may connect. Exit status: 0 ok; 1 no socket (or, with `--metadata-only`, no metadata socket), refused or
+timed out; 2 a malformed stream; with
 `--follow`, 3 when the connection closed without `bye`, 4 after `fatal`.
 
 ## Tests
@@ -635,6 +1076,7 @@ CI (`.github/workflows/tests.yml`, job `station-tests`) runs the same suite from
   - a late joiner hearing every live item within `loop_ms × 4/3`;
   - the persisted epoch counter: strictly increasing across same-second restarts and a clock that steps back.
 - `test_listener.py` covers the presence state machine, local expiry, the §14.6.3 clock rule (including a station clock an hour behind), state-neutral capability rejection, per-key dedup quotas, the #60 per-key bounds (admitted-only stream hearing, one catalog of beacon stream maps with the newest copy winning, a separate mark limit that still fits honest state_key churn at the §7.4 floor, its factor capped at 8 (#67: a key granted finding-ref or ambient stops at quota × 8, alone or beside other saturating keys (at most 8 × the store in sum, and only for equal shares: an explicit per-key quota or more keys than slots goes past it), an advisory-and-finding-ref key whose full limit refuses a new incident's open but never a marked incident's close, and marks round-trip a restart at the cap, while state saved under a larger limit loads whole), mark horizons that never shrink under mixed classes, stay bounded whatever the clock offset, tolerate a later rise in δ̂ and are not held open by refused older items, purges that pop only what expires, the resurface path's mark check, a plucked newer value that still supersedes, a plucked older item reported as plucked, refusals that do not advance the epoch, sticky PLUCKs timed on the current δ̂, a class change in the mark's epoch dropped as `class-change` while a new epoch may change it, marks persisting their class, PLUCK expiry clamp and target match, state v3 (marks carry their class, learned on resurface from older state) with v1 and v2 still loading), garbage input and station restarts (a new epoch's beacons count from 1 again; two starts in one second never reuse an identity tuple).
+- `test_listener_replay.py` covers #175: a captured beacon and item after a restart, the kept beacon mark, a missed epoch's beacon, the residual (16 beacons of a missed epoch roll the floor out), the 10 s crash window, v3 state loading, the δ̂ rise, and `max_skew_ms`.
 - `test_udp_e2e.py` runs a real station and listener over loopback UDP and the unix control socket: sing, listen, hush, status and goodbye.
 - `test_manifest.py` covers the manifest checks and the commands that write or read it:
   - the eight small-order points and malformed encodings refused by the key check, by `Manifest` (what the listener loads) and by `manifest verify`;
@@ -646,6 +1088,13 @@ CI (`.github/workflows/tests.yml`, job `station-tests`) runs the same suite from
 - `test_doctor.py` covers each check's pass and fail paths: Python and `cryptography` versions, the RFC 8032 known answer, the manifest, and the address (free, held by another socket, held by this listener or tuner through its lease, or by a listener with its own `--state`). Multicast stays a report whatever the probe finds, the probe datagram has IP TTL 0, the probe joins the group only when multicast is configured or `--probe` is given (`--no-probe` always wins; a socket spy records the join and never makes it), doctor writes nothing, its bind probe never shares a listener's port, and a listener starting during its lease probe waits instead of refusing.
 - `test_onboarding.py` runs the onboarding above end to end: `keygen`, `stations.toml`, `doctor`, then `canticle listen` with no flags in a subprocess hearing a station's item over loopback UDP while doctor sees it holding the address.
 - `test_ambient.py` runs the emitter on a virtual clock: tick gaps, breaths and repeats, exact requests, the per-minute cap, stop by signal and by duration, refusals, an unreachable station, bounds and fixture loading.
+- `test_cues.py` checks durable future windows and claims, real-carousel byte-identical repetition,
+  late/missed starts, effective TTL refusal, manifest replacement/revocation, cancellation, uncertain
+  acceptance and disk-result failure, restart/epoch safety, clock regression, bounds and private
+  storage. A real Unix-control/loopback-UDP test proves the submitting client can exit before the cue
+  plays and that pre-start cancellation sends no cue ITEM. That test explicitly skips in workspaces
+  denying AF_UNIX outside CI; with `CI` set that condition fails. A skipped run is not a receipt for
+  the control-socket boundary.
 - `test_records.py` covers record v1 row by row: the envelope (`hello` then `landing_state`, `rec_seq`, `run`,
   framing limits), every mapping row above including the BC-2 "New" rows (surface, `unnamed_stream`,
   `warmup_hold` and its release under the same `idem`, the three `held_*` retractions, lower epochs, local
@@ -675,6 +1124,21 @@ CI (`.github/workflows/tests.yml`, job `station-tests`) runs the same suite from
     item as new when it comes again;
   - socket and directory modes, a refused peer uid, the peer limit, bytes from a peer ignored, `bye` and end of
     stream on a clean stop, a live socket not taken over and a loose socket directory refused.
+- `test_intake.py` holds the intake's invariants (#171): the order of service at each level, the bounds on keys,
+  streams, sources and queues, whatever churns the sources, who pays for a new frame, a forgery and a replayed beacon, random traffic after which
+  every queue and count must agree, and what may be skipped before verify: only the exact bytes of an accepted frame. An invalid packet with the same key, epoch,
+  stream and seq arriving first suppresses nothing. Against the daemon: repeats still count and refresh presence,
+  a restart resurfaces, an `over_quota` frame is judged again, one save covers a batch and a failed one sends
+  nothing, and `health` tells the kinds of loss apart.
+- `test_fair_admission.py` runs #171's rerun rows against a `canticle daemon` process, scaled down: 57 quiet
+  items during (R1) a valid flood of another key, (R2) a flood of the quiet station's own other stream, (R3) distinct
+  invalid signatures claiming the quiet key and (R4) replays of the quiet key's own frames, also from its very
+  socket. Every item is admitted within the station's burst and every row prints its latency and losses. (R5) counts
+  the kernel's drops exactly. Then the floods base survived with a core to spend on them: old beacons replayed from
+  ten ports, a station that starts inside a forged flood from its own host, a slow forger at the station's own
+  source, and a fast one there. Then churned sources: R3 from a newly opened socket per datagram, and a relay that is
+  heard before the station. What a fast forger at the station's own source and that relay cost the station itself is
+  measured, not asserted: both rows are a FAIL, outside the supported guarantee.
 - `test_join_snapshot.py` runs proof case (5) with a join snapshot (BC-1b, D36), daemon side, with a binding's
   validation and view-application model in the test:
   - (a) `hello` 1, `landing_state` 50, I1 at 60, S's presence at 70, a held item, I2 at 80 plucked at 90, B asks
@@ -703,12 +1167,40 @@ CI (`.github/workflows/tests.yml`, job `station-tests`) runs the same suite from
     watermark as `records_lost`, a truncated snapshot, malformed streams refused;
   - the landing: the banner outside the wrapper, the payload defanged, `sig` from the admission, `--json`
     defanged and marked untrusted unless `--unsafe-raw`;
+  - `--metadata-only`: identity, timing, admission and the verdict only, a verified item eligible and any other
+    admission `ineligible: signature`, one-shot and followed (withdrawn and health built field by field), through
+    the daemon too; a metadata view refuses record v1 and a hello without `metadata_only`; refused without
+    `--json` or with `--unsafe-raw`; with `canticle daemon` and `canticle tap` processes, the default metadata
+    socket read with no payload in the output, removed on a clean stop, and a daemon started with
+    `--no-metadata-socket` refused (`no_metadata_socket`) while a full tap still reads it;
   - against the daemon in-process: live items, a plucked item not shown, two taps beside another binding
     without disturbing it, a refused uid, no daemon, and `--follow` ending on `bye` with 0 and on `fatal` with 4;
   - pilot round 2b's two losses, with a `canticle daemon` process and a `canticle tap --follow` process: TERM
     sends `bye`, removes the socket, and the tap prints its bye line and exits 0; KILL leaves the socket, which
     refuses a connection, and the tap prints its without-bye line and exits 3. The next daemon takes the socket
     back with a new `run` and surfaces a still-live item once, as `resurfaced`, with its signed expiry.
+- `test_metadata_boundary.py` covers the [metadata-only socket](#the-metadata-only-socket-201-not-in-the-rfc)
+  (#201) by what crosses it, with a payload marker in the body, purpose, state key and body reference of surfaced,
+  keyed and `ringbuffer_only` items:
+  - the raw bytes on a plain socket, bootstrap, snapshot and live (frame, retract, presence, health): every line
+    exactly the whitelist's fields (written out in the test, not imported), and no marker, key id, idem or health
+    detail;
+  - every byte the process reads (stream readers and `socket.recv`) while `tap --json --metadata-only` runs,
+    one-shot and followed through an item, a pluck, a presence change and health: none of them either;
+  - a `--metadata-socket` aimed at `daemon.sock`, directly or through a symlink: no connection, no request, no
+    payload byte; an endpoint whose hello is record v1 (pushing a payload frame right behind it): nothing read past
+    the hello line, nothing sent, exit 1;
+  - every health reason main can emit (`socket_drops` and `datagrams_refused` included) reaching a metadata client,
+    and every reason `records.py` appends being in the allowlist, which is `records.HEALTH_REASONS` itself;
+  - 16 metadata connections, then a full binding still connecting, and a 17th metadata connection refused;
+  - a station that has left the manifest (its key id starting with a letter, so it passes the name grammar): its
+    presence row goes out with `station.name` null, and its key id nowhere;
+  - `fatal` as its reason only, through a real failed save; the `ref` keyed per run; every per-field value check;
+  - a record the projection refuses: the metadata connection is closed with nothing of it written or logged, and
+    a full binding still gets it;
+  - a daemon with no metadata socket: the tap is refused (`no_metadata_socket`) and opens no connection to the
+    full socket;
+  - malformed-record errors, in both views: no text from the record.
 - `test_finding.py` covers findings sung live (§6.7, #112):
   - the finding body: the probe profile's worked examples byte for byte, severity words given only while
     open, bounded one-line text, strict decoding that ignores only unknown integer keys, and a finding
@@ -739,6 +1231,34 @@ CI (`.github/workflows/tests.yml`, job `station-tests`) runs the same suite from
   - distinctive item text absent from the view, JSON response, and static page;
   - no `/api/ring`, `/api/tune`, `/api/leave`, journal or item path; mutations return 405;
   - security headers/CSP, DNS rebinding, method and loopback-only boundaries.
+- `test_dns_browse.py` covers the DNS-SD browse and `dns-find` through an injected resolver:
+  - browse: the public catalog only, `sid`, `k` and `streams` mismatches, repeated, oversized and mixed-case
+    TXT keys, TTLs and the negative cache, the instance cap, and out-of-zone instances and SRV targets;
+  - TTL 0 (#217): a positive PTR, SRV or TXT answer with TTL 0, and a verified negative whose SOA TTL or
+    minimum is 0 (through the real `DnsPythonResolver`), is asked again on the next browse and reports `ttl`
+    0; nonzero TTLs are still cached until they expire, and the caps only lower a TTL;
+  - enrolled is not registered (#217), for browse and find alike: PTR, SRV and a valid TXT is registered; a
+    PTR alone, an SRV or a TXT alone, a `sid` or `k` of another key, a missing `sid`, `txtvers` or `streams`,
+    a malformed TXT, the pre-§13.2 record shape and an SRV with no in-zone locator are each enrolled with
+    their reasons and no locator; keys are never merged across TXT RRs, so two partial RRs that only together
+    look valid, a valid RR beside a junk, a differing or a malformed one, and a valid RR beside one of
+    another `sid` are each enrolled with `txt-ambiguous` (through the real `DnsPythonResolver` too); one
+    valid TXT RR beside two SRV records is registered; a `streams` disagreement alone stays registered;
+    registered and enrolled stations side by side; a find entry is the browse entry plus `matched_on` in
+    both lists;
+  - find: a stream glob over public names only, exact `sid` and `k`, AND, no match as an empty list, a TXT
+    that cannot add a stream or a key, a malformed TXT enrolled without its locators, SRV and TXT asked only
+    for matching stations, an out-of-zone instance ignored though it would match, the instance and value
+    caps, invalid predicates refused before any query (a `Where` made directly too), globs where `*` matches
+    nothing and `?` exactly one, globs that cannot match returning at once, and the `dns-find` command's output
+    and exit codes.
+  - negative answers, through the real `DnsPythonResolver` with stand-in dnspython modules: NXDOMAIN or NODATA
+    under a foreign SOA (the root, a parent, a sibling) or none is an error naming the owner, for `dns-find` and
+    `dns-browse`; under the zone's own SOA it is still no stations, with the SOA's negative TTL; positive
+    answers, timeouts and SERVFAIL are unchanged; a station whose SRV and TXT are absent under the zone's own
+    SOA is enrolled, not a station, in both commands; a foreign or missing SOA, a timeout or SERVFAIL on a
+    station's SRV or TXT exits 1 in both commands. Where dnspython is installed, the same rule runs against its
+    real exceptions and messages.
 
 ## Vectors
 

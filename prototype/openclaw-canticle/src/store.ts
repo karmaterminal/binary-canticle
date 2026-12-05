@@ -7,27 +7,54 @@ import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, 
 import net from "node:net";
 import { dirname, join } from "node:path";
 
-/** Replace ``path`` with ``value`` as JSON: write a temporary file, flush it, rename it over, flush the directory. */
+/** Thrown by writeJsonAtomic once its rename has begun: the file may hold the new value or the old one. A caller
+ * keeping the value in memory can no longer trust that it matches the disk. */
+export class WriteOutcomeUnknown extends Error {}
+
+/** Replace ``path`` with ``value`` as JSON: write a temporary file, flush it, rename it over, flush the directory.
+ * Every byte is written before the flush, or this throws before the rename and the old file stays as it was: a
+ * write can return short (a full disk returns the partial count first), and a cut file must never replace it. A
+ * failure from the rename on throws WriteOutcomeUnknown. */
 export function writeJsonAtomic(path: string, value: unknown): void {
   const tmp = `${path}.tmp`;
+  const data = Buffer.from(`${JSON.stringify(value)}\n`, "utf8");
   const fd = openSync(tmp, "w", 0o600);
   try {
-    writeSync(fd, `${JSON.stringify(value)}\n`);
+    let done = 0;
+    while (done < data.length) {
+      const n = writeSync(fd, data, done, data.length - done);
+      if (!Number.isSafeInteger(n) || n <= 0 || n > data.length - done) {
+        throw new Error(`short write to ${tmp}: ${done} of ${data.length} bytes`);
+      }
+      done += n;
+    }
     fsyncSync(fd);
   } finally {
     closeSync(fd);
   }
-  renameSync(tmp, path);
-  syncDir(dirname(path));
+  try {
+    renameSync(tmp, path);
+    syncDir(dirname(path), true);
+  } catch (e) {
+    throw new WriteOutcomeUnknown(`${path}: the write failed after its rename began; the file may hold either value`, { cause: e });
+  }
 }
 
-export function syncDir(dir: string): void {
+/** Errors that mean this filesystem or platform cannot fsync a directory at all, not that the flush failed. */
+const NO_DIR_FSYNC = new Set(["EINVAL", "ENOTSUP", "EOPNOTSUPP", "EISDIR", "EPERM"]);
+
+/** Flush a directory's entries. With ``strict``, only a platform that cannot fsync a directory is tolerated; any
+ * other error (EIO) throws, since the rename it follows may not be durable. */
+export function syncDir(dir: string, strict = false): void {
   let fd: number | null = null;
   try {
     fd = openSync(dir, "r");
     fsyncSync(fd);
-  } catch {
+  } catch (e) {
     // Some filesystems refuse to fsync a directory; the rename is still atomic.
+    if (strict && !NO_DIR_FSYNC.has((e as NodeJS.ErrnoException).code ?? "")) {
+      throw e;
+    }
   } finally {
     if (fd !== null) {
       closeSync(fd);

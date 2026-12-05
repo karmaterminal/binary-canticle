@@ -9,7 +9,9 @@
     python -m canticle daemon                                                # the host daemon: records over $XDG_RUNTIME_DIR/canticle/daemon.sock
     python -m canticle doctor  [--json] [--probe|--no-probe]                 # check this host; exit 1 if a check fails
     python -m canticle manifest verify|show [fleet.json]
+    python -m canticle dns-find --domain example.org --manifest fleet.json --where 'streams=ops.*'   # read-only; JSON
     python -m canticle ambient --control ... --stream hymn --fixture hymn.txt --duration 600   # background emitter
+    python -m canticle cue add --control ... --id evening-rain --stream hymn --text "rain on the roof" --in 120 --for 600
     python -m canticle tuner   --manifest fleet.json --multicast --http 127.0.0.1:8765         # synthetic-only web view
 """
 
@@ -173,14 +175,33 @@ def cmd_station(a) -> int:
     for note in st.ttl_notes:
         log(json.dumps({"ttl_cut": note}))
 
+    cue_store = None
+    if a.cue_db:
+        from .cues import CueStore
+        try:
+            cue_store = CueStore(a.cue_db, st, now_ms=runner.now_ms())
+        except (OSError, ValueError) as e:
+            print(f"cue database: {e}; station not started", file=sys.stderr)
+            return 1
+
+    def current_grant():
+        # Unlike the normal socket's startup ceiling, cue authority is read again
+        # at admission, dispatch and while this worker's items remain on air.
+        return Manifest.load(a.manifest).entry(kid)
+
     async def main():
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(sig, stop.set)
-        await runner.run_station(st, dests, control, stop, log, socket_classes=a.socket_class)
+        await runner.run_station(st, dests, control, stop, log, socket_classes=a.socket_class,
+                                 cue_store=cue_store, grant_loader=current_grant)
 
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    finally:
+        if cue_store is not None:
+            cue_store.close()
     return 0
 
 
@@ -231,6 +252,24 @@ def cmd_sing(a) -> int:
     except ValueError as e:
         print(f"canticle sing: {e}", file=sys.stderr)
         return 2
+    resp = runner.control_request(_control(a), req)
+    print(json.dumps(resp))
+    return 0 if resp.get("ok") else 1
+
+
+def cmd_cue(a) -> int:
+    req = {"op": "cue_" + a.cue_op}
+    if a.cue_op == "add":
+        req.update(id=a.id, stream=a.stream, text=a.text, loop=a.loop)
+        req.update({"in": a.delay, "for": a.duration})
+        if a.not_after_ms is not None:
+            req["not_after"] = a.not_after_ms
+        if a.expected_public_key is not None:
+            req["expected_public_key"] = a.expected_public_key
+    elif a.cue_op == "list":
+        req.update(limit=a.limit, after=a.after)
+    elif a.cue_op != "capabilities":
+        req["id"] = a.id
     resp = runner.control_request(_control(a), req)
     print(json.dumps(resp))
     return 0 if resp.get("ok") else 1
@@ -429,6 +468,12 @@ def cmd_tap(a) -> int:
     if a.unsafe_raw and not a.json:
         print("--unsafe-raw applies only with --json", file=sys.stderr)
         return 1
+    if a.metadata_only and (not a.json or a.unsafe_raw):
+        print("--metadata-only applies only with --json, and never with --unsafe-raw", file=sys.stderr)
+        return 1
+    if a.metadata_socket and not a.metadata_only:
+        print("--metadata-socket applies only with --metadata-only", file=sys.stderr)
+        return 1
     try:
         tune = [parse_tune(t) for t in a.tune] if a.tune else None
     except ValueError as e:
@@ -440,9 +485,9 @@ def cmd_tap(a) -> int:
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(sig, stop.set)
-        return await tap(sock, TapView(tune), sys.stdout, follow=a.follow, as_json=a.json,
-                         raw=a.unsafe_raw, timeout_s=a.timeout,
-                         stop=stop)
+        return await tap(sock, TapView(tune, metadata=a.metadata_only), sys.stdout, follow=a.follow, as_json=a.json,
+                         raw=a.unsafe_raw, timeout_s=a.timeout, stop=stop, metadata=a.metadata_only,
+                         metadata_socket=a.metadata_socket)
 
     try:
         return asyncio.run(main())
@@ -490,6 +535,7 @@ def cmd_shape(a) -> int:
 
 def cmd_daemon(a) -> int:
     from .daemon import Daemon, DaemonConfig, default_socket_path, default_state_dir
+    from .metadata import metadata_socket_path
     try:
         manifest, bind, multicast, source = _locators(a)
     except stations.StationsError as e:
@@ -501,11 +547,15 @@ def cmd_daemon(a) -> int:
               file=sys.stderr)
         return 1
     uids = frozenset(a.allow_uid) if a.allow_uid else frozenset({os.getuid()})
-    cfg = DaemonConfig(manifest=manifest, bind=bind, multicast=multicast, socket_path=sock,
+    if a.no_metadata_socket and a.metadata_socket:
+        print("--metadata-socket and --no-metadata-socket exclude each other", file=sys.stderr)
+        return 1
+    meta = None if a.no_metadata_socket else (a.metadata_socket or metadata_socket_path(sock))
+    cfg = DaemonConfig(manifest=manifest, bind=bind, multicast=multicast, socket_path=sock, metadata_socket_path=meta,
                        state_dir=a.state_dir or default_state_dir(), allowed_uids=uids,
                        health_interval_ms=int(a.health_interval * 1000))
     print(json.dumps({"daemon": {"manifest": manifest, "bind": bind, "multicast": multicast, "socket": sock,
-                                 "state_dir": cfg.state_dir, "allowed_uids": sorted(uids),
+                                 "metadata_socket": meta, "state_dir": cfg.state_dir, "allowed_uids": sorted(uids),
                                  "stations": str(source) if source else None}}), file=sys.stderr, flush=True)
 
     async def main() -> int:
@@ -706,16 +756,34 @@ def _manifest_show(a, path: str, data, problems: list) -> int:
     return 1 if problems else 0
 
 
+def _dns_manifest(path) -> Manifest:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    problems = verify_json(data)
+    if problems:
+        raise ValueError("invalid manifest: " + "; ".join(problems[:3]))
+    return Manifest.from_json(data)
+
+
 def cmd_dns_browse(a) -> int:
     from .dns_browse import Browser, DnsPythonResolver
     try:
-        data = json.loads(Path(a.manifest).read_text(encoding="utf-8"))
-        problems = verify_json(data)
-        if problems:
-            raise ValueError("invalid manifest: " + "; ".join(problems[:3]))
-        result = Browser(DnsPythonResolver(), Manifest.from_json(data), a.domain).browse()
+        result = Browser(DnsPythonResolver(a.domain), _dns_manifest(a.manifest), a.domain).browse()
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"dns-browse: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def cmd_dns_find(a) -> int:
+    from . import dns_browse
+    try:
+        where = dns_browse.parse_where(a.where)  # a bad predicate is refused before dnspython is needed
+        manifest = _dns_manifest(a.manifest)
+        result = dns_browse.find(a.domain, where, manifest=manifest,
+                                 query=dns_browse.DnsPythonResolver(a.domain).resolve)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"dns-find: {exc}", file=sys.stderr)
         return 1
     print(json.dumps(result, indent=2))
     return 0
@@ -764,6 +832,8 @@ def main(argv=None) -> int:
     s.add_argument("--epoch-file", help="persisted epoch counter (default: <key>.epoch); "
                    "each start takes the next epoch, so a restart never reuses seq numbers (§5.2)")
     s.add_argument("--beacon-ms", type=int, default=1000)
+    s.add_argument("--cue-db", help="opt in to a durable operator-authored cue table in an owner-only directory; "
+                   "disabled by default; current manifest grants are rechecked before cue publication")
     s.set_defaults(fn=cmd_station)
 
     g = sub.add_parser("sing", help="put an item on air")
@@ -796,6 +866,33 @@ def main(argv=None) -> int:
     t = sub.add_parser("status", help="show what a station has on air")
     t.add_argument("--control")
     t.set_defaults(fn=cmd_status)
+
+    c = sub.add_parser("cue", help="schedule, inspect or cancel station-owned ambient/chatter cues (#147)")
+    cs = c.add_subparsers(dest="cue_op", required=True)
+    ca = cs.add_parser("add", help="bind an immutable id to one future cue; same request retries return its original times")
+    ca.add_argument("--control", required=True)
+    ca.add_argument("--id", required=True)
+    ca.add_argument("--stream", required=True)
+    ca.add_argument("--text", required=True, help="elected original text, at most 800 UTF-8 bytes; no heard-content re-singing")
+    ca.add_argument("--in", dest="delay", type=int, required=True, help="start after 0-86400 seconds on the station clock")
+    ca.add_argument("--for", dest="duration", type=int, required=True, help="duration 1-3600 seconds, within stream default TTL")
+    ca.add_argument("--not-after-ms", type=int, help="immutable originator expiry in Unix UTC milliseconds; never extends the relative window (#152)")
+    ca.add_argument("--expected-public-key", help="require this full 32-byte station public key (64 hex characters) before cue admission (#155)")
+    ca.add_argument("--loop", choices=["fast", "normal", "slow"], default="normal")
+    ca.set_defaults(fn=cmd_cue)
+    cp = cs.add_parser("capabilities", help="inspect the elected scheduler's expiry and exact-signer support without submitting text")
+    cp.add_argument("--control", required=True)
+    cp.set_defaults(fn=cmd_cue)
+    cl = cs.add_parser("list", help="metadata only; payload text is never echoed")
+    cl.add_argument("--control", required=True)
+    cl.add_argument("--limit", type=int, default=32, help="1-32 cues per page")
+    cl.add_argument("--after", default="", help="resume after the id from next_after")
+    cl.set_defaults(fn=cmd_cue)
+    for name in ("show", "cancel"):
+        cc = cs.add_parser(name, help="inspect cue metadata" if name == "show" else "cancel pending or locally stop an accepted cue")
+        cc.add_argument("--control", required=True)
+        cc.add_argument("--id", required=True)
+        cc.set_defaults(fn=cmd_cue)
 
     l = sub.add_parser("listen", help="listen and print one JSON event per line")
     _locator_args(l)
@@ -841,6 +938,10 @@ def main(argv=None) -> int:
     _locator_args(dm)
     dm.add_argument("--socket", help="unix socket path (default $XDG_RUNTIME_DIR/canticle/daemon.sock; "
                     "its directory must be 0700)")
+    dm.add_argument("--metadata-socket", help="the metadata-only socket: every record projected to a closed list of "
+                    "metadata fields before it is written, never payload, key ids or health detail (default: "
+                    "daemon.metadata.sock beside --socket; same uid check)")
+    dm.add_argument("--no-metadata-socket", action="store_true", help="serve no metadata-only socket")
     dm.add_argument("--state-dir", help="safety state and lease (default $XDG_STATE_HOME/canticle/daemon)")
     dm.add_argument("--allow-uid", type=int, action="append", help="uid allowed to connect (repeatable; default: own uid)")
     dm.add_argument("--health-interval", type=float, default=10.0, help="seconds between health records")
@@ -907,6 +1008,12 @@ def main(argv=None) -> int:
                     "and each item is marked untrusted with the §14.13 notice")
     tp.add_argument("--unsafe-raw", action="store_true", help="with --json: the daemon's records as received, "
                     "nothing defanged or marked (for debugging; never pass this output to a session)")
+    tp.add_argument("--metadata-only", action="store_true", help="with --json: read the daemon's metadata-only socket, "
+                    "never the full one, so this process is sent no body, purpose, state key, lens, lineage, body "
+                    "reference, key id or idem; each item is printed as identity, timing, admission and the signature "
+                    "verdict. Refused, with no fallback, when the daemon serves no metadata socket")
+    tp.add_argument("--metadata-socket", help="with --metadata-only: the daemon's metadata socket (default "
+                    "daemon.metadata.sock beside --socket)")
     tp.add_argument("--timeout", type=float, default=5.0, help="seconds to wait to connect and for the snapshot")
     tp.set_defaults(fn=cmd_tap)
 
@@ -941,6 +1048,13 @@ def main(argv=None) -> int:
     db.add_argument("--domain", required=True, help="one explicit unicast DNS domain")
     db.add_argument("--manifest", required=True, help="local manifest with explicit public_streams")
     db.set_defaults(fn=cmd_dns_browse)
+
+    df = sub.add_parser("dns-find", help="dns-browse, keeping stations whose manifest grant matches every --where")
+    df.add_argument("--domain", required=True, help="one explicit unicast DNS domain")
+    df.add_argument("--manifest", required=True, help="local manifest with explicit public_streams")
+    df.add_argument("--where", action="append", required=True, metavar="KEY=PATTERN",
+                    help="streams=GLOB (* and ?), sid=KEY_ID or k=ed25519:BASE64; repeat to AND (at most 8)")
+    df.set_defaults(fn=cmd_dns_find)
 
     v = sub.add_parser("vectors", help="regenerate the candidate conformance vectors")
     v.add_argument("--out", default="vectors/frame-v2-candidates.json")

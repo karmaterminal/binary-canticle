@@ -13,6 +13,11 @@ daemon's per-connection queue), so a tap cannot disturb another binding's view.
 Heard text is data (RFC I-6). The banner is host-authored and sits outside the wrapper; the payload is
 defanged first (``[canticle:`` prefixes and wrapper markers removed, §14.13), so it cannot counterfeit either.
 
+``--metadata-only`` (#201) connects to the daemon's metadata socket instead (``metadata.py``), never to the full one:
+the daemon projects every record to a closed list of metadata fields before writing it, so this process is never sent
+a body, purpose, state key, lens, lineage, body reference, key id or idem. If that socket is not there, the tap refuses
+and does not fall back. Errors about a malformed record name its shape, never its content.
+
 A finding (§6.7, content type 11) is shown field by field inside the wrapper. The banner gains one line with its
 status, severity and voice as attributed to the signer, all words from the profile's closed sets; a content type
 11 body that is not a finding is named as unreadable and stays opaque.
@@ -23,11 +28,14 @@ from __future__ import annotations
 import asyncio
 import datetime
 import json
+import os
 import re
 import secrets
+import socket
 from typing import Callable, Optional, TextIO
 
 from . import finding
+from .metadata import META_V, PROJECTIONS, metadata_socket_path
 from .records import MAX_LINE, RECORD_V
 
 REQUEST = json.dumps({"op": "join_snapshot", "v": RECORD_V}, separators=(",", ":")).encode() + b"\n"
@@ -179,10 +187,14 @@ class TapView:
 
     ``apply`` validates each record the way a binding must (hello then landing_state of the same run, strictly
     increasing ``rec_seq``, a well-formed snapshot) and raises ``TapError`` with ``malformed_record`` otherwise.
-    Before ``snapshot_end`` it returns no changes; after it, the changes a follower prints."""
+    Before ``snapshot_end`` it returns no changes; after it, the changes a follower prints.
 
-    def __init__(self, tune: Optional[list] = None):
+    With ``metadata`` it reads the metadata socket's records (``metadata.py``) and refuses any other: items are named
+    by ``ref``, presence rows by ``ref``, and the hello must say ``metadata_only``."""
+
+    def __init__(self, tune: Optional[list] = None, metadata: bool = False):
         self.tune = tune or [("*", "*")]
+        self.use_metadata(metadata)
         self.run: Optional[str] = None
         self.hello: Optional[dict] = None
         self.landing: Optional[dict] = None
@@ -199,6 +211,14 @@ class TapView:
         self._continuous = False     # from snapshot_end (or, without a snapshot, the first live record) on
         self._carried: set = set()           # idems held before a gap and not confirmed since (bc#107)
         self._carried_presence: set = set()  # key_ids likewise
+
+    def use_metadata(self, metadata: bool) -> None:
+        """Which records this view takes: record v1 (items by idem, presence by key_id) or the metadata socket's
+        (both by ref). Only before the first record."""
+        if getattr(self, "hello", None) is not None:
+            raise TapError("usage", "a view's mode is set before its first record")
+        self.metadata = metadata
+        self._v, self._id, self._pid = (META_V, "ref", "ref") if metadata else (RECORD_V, "idem", "key_id")
 
     @property
     def ready(self) -> bool:
@@ -222,9 +242,9 @@ class TapView:
 
     def _held(self, now_ms: int, carried: bool) -> list:
         out = [r for r in self.frames.values()
-               if (r["idem"] in self._carried) == carried and r["times"]["local_expiry_at"] > now_ms
+               if (r[self._id] in self._carried) == carried and r["times"]["local_expiry_at"] > now_ms
                and self.matches(r["station"].get("name") or "", r["stream"] or "")]
-        out.sort(key=lambda r: (-r["times"]["heard_at"], -r["frame"]["epoch"], -int(r["frame"]["seq"]), r["idem"]))
+        out.sort(key=lambda r: (-r["times"]["heard_at"], -r["frame"]["epoch"], -int(r["frame"]["seq"]), r[self._id]))
         return out
 
     def live(self, now_ms: int) -> list:
@@ -238,26 +258,34 @@ class TapView:
 
     def presence_state(self, p: dict) -> str:
         """A presence row's state, or ``unknown`` while it is carried from before a gap."""
-        return "unknown" if p.get("key_id") in self._carried_presence else p["state"]
+        return "unknown" if p.get(self._pid) in self._carried_presence else p["state"]
 
     def _bad(self, detail: str):
+        """A malformed stream. The detail names what is wrong with the record's shape and never quotes the record:
+        a type outside the closed list reads "unknown", and no value from it is included (#201 review)."""
         raise TapError("malformed_record", detail, code=2)
 
+    @staticmethod
+    def _tname(type_) -> str:
+        return type_ if isinstance(type_, str) and type_ in PROJECTIONS else "a record of an unknown type"
+
     def apply(self, rec: dict) -> list:
-        if not isinstance(rec, dict) or rec.get("v") != RECORD_V or not isinstance(rec.get("type"), str):
-            self._bad(f"not a record v1 object: {str(rec)[:80]}")
+        if not isinstance(rec, dict) or rec.get("v") != self._v or not isinstance(rec.get("type"), str):
+            self._bad("not a metadata record object" if self.metadata else "not a record v1 object")
         type_, seq = rec["type"], rec.get("rec_seq")
-        if not isinstance(seq, int):
-            self._bad(f"{type_} without an integer rec_seq")
+        if not isinstance(seq, int) or isinstance(seq, bool):
+            self._bad(f"{self._tname(type_)} without an integer rec_seq")
         if self.hello is None:
             if type_ != "hello":
-                self._bad(f"first record is {type_}, not hello")
+                self._bad(f"first record is {self._tname(type_)}, not hello")
+            if self.metadata and rec.get("metadata_only") is not True:
+                self._bad("the hello on the metadata socket does not say metadata_only")
             self.hello, self.run, self._last = rec, rec.get("run"), seq
             if not rec.get("join_snapshot"):
                 self.snapshot = "unsupported"
             return []
         if rec.get("run") != self.run:
-            self._bad(f"{type_} from run {rec.get('run')!r}, not {self.run!r}")
+            self._bad(f"{self._tname(type_)} from another run")
         if self.landing is None:
             if type_ != "landing_state" or seq <= self._last:
                 self._bad("second record is not a later landing_state")
@@ -266,7 +294,7 @@ class TapView:
         if type_ in SNAPSHOT_TYPES:
             return self._snapshot_record(rec, type_, seq)
         if self._in_snapshot:
-            self._bad(f"{type_} inside a join snapshot")
+            self._bad(f"{self._tname(type_)} inside a join snapshot")
         if seq <= self._last:
             self._bad(f"rec_seq {seq} after {self._last}")
         # The skip from the bootstrap (or from records queued before the cut) to the first record after it is
@@ -302,8 +330,8 @@ class TapView:
         w = rec.get("watermark")
         if seq != w or rec.get("count") != len(self._snaps) or any(s["rec_seq"] != w for s in self._snaps):
             self._bad("snapshot_end does not match its snapshot records")
-        frames = {s["entry"]["frame"]["idem"]: s["entry"]["frame"] for s in self._snaps if "frame" in s["entry"]}
-        presence = {s["entry"]["presence"]["key_id"]: s["entry"]["presence"] for s in self._snaps
+        frames = {s["entry"]["frame"][self._id]: s["entry"]["frame"] for s in self._snaps if "frame" in s["entry"]}
+        presence = {s["entry"]["presence"][self._pid]: s["entry"]["presence"] for s in self._snaps
                     if "presence" in s["entry"]}
         if rec.get("truncated"):
             self.frames.update(frames)
@@ -324,20 +352,20 @@ class TapView:
         if type_ == "frame":
             if rec.get("admission") == "verified" and rec.get("disposition") == "surface":
                 fields = {k: v for k, v in rec.items() if k not in ("v", "type", "rec_seq", "run")}
-                self.frames[rec["idem"]] = fields
-                self._carried.discard(rec["idem"])
+                self.frames[rec[self._id]] = fields
+                self._carried.discard(rec[self._id])
                 if self.matches(fields["station"].get("name") or "", fields.get("stream") or ""):
                     changes.append(("item", fields))
         elif type_ == "retract":
-            self._carried.discard(rec.get("idem"))
-            old = self.frames.pop(rec.get("idem"), None)
+            self._carried.discard(rec.get(self._id))
+            old = self.frames.pop(rec.get(self._id), None)
             if old is not None and self.matches(old["station"].get("name") or "", old.get("stream") or ""):
-                changes.append(("withdrawn", {"idem": rec["idem"], "reason": rec.get("reason"), "frame": old}))
+                changes.append(("withdrawn", {self._id: rec[self._id], "reason": rec.get("reason"), "frame": old}))
         elif type_ == "presence":
-            prev = self.presence.get(rec.get("key_id"))
+            prev = self.presence.get(rec.get(self._pid))
             fields = {k: v for k, v in rec.items() if k not in ("v", "type", "rec_seq", "run")}
-            self.presence[rec.get("key_id")] = fields
-            self._carried_presence.discard(rec.get("key_id"))
+            self.presence[rec.get(self._pid)] = fields
+            self._carried_presence.discard(rec.get(self._pid))
             if self.tuned_station(fields["station"].get("name") or "") and (prev or {}).get("state") != fields["state"]:
                 changes.append(("presence", fields))
         elif type_ == "health":
@@ -436,7 +464,80 @@ def json_item(rec: dict, raw: bool = False) -> dict:
     return out
 
 
-def json_change(kind: str, data: dict, raw: bool = False) -> dict:
+#: The times ``--metadata-only`` prints of an item (the daemon's metadata socket sends these and no others).
+METADATA_TIMES = ("issued_at", "expires_at", "heard_at", "local_expiry_at", "offset_ms")
+
+
+def metadata_item(rec: dict, carried: bool = False) -> dict:
+    """An item for ``--json --metadata-only``, from a metadata socket ``frame`` record (``metadata.py``): the daemon
+    already left out everything a station chose as text and every key id, and this is built from named fields too,
+    never by copying and deleting. The signature verdict is the host daemon's: it verified the full signed frame
+    before projecting the record (§14.1), and ``sig`` is ``valid`` only when the admission is ``verified``. An item
+    that is not verified, not surfaced, or carried over a gap is ``eligible: false`` with the reason, first match:
+    ``signature``, ``not_surfaced``, ``carried``. ``ref`` names the item within the daemon's run (a withdrawn change
+    names the same ``ref``); it is not a key id."""
+    fr = rec.get("frame") or {}
+    times = rec.get("times") or {}
+    verified = rec.get("admission") == "verified"
+    surfaced = rec.get("disposition") == "surface"
+    why = "signature" if not verified else "not_surfaced" if not surfaced else "carried" if carried else None
+    return {
+        "ref": rec.get("ref"),
+        "station": (rec.get("station") or {}).get("name"),
+        "stream": rec.get("stream"),
+        "class": rec.get("class"),
+        "scope": rec.get("scope"),
+        "epoch": fr.get("epoch"),
+        "seq": fr.get("seq"),
+        "stream_id": fr.get("stream_id"),
+        "kind": fr.get("kind"),
+        "times": {k: times.get(k) for k in METADATA_TIMES},
+        "admission": rec.get("admission"),
+        "disposition": rec.get("disposition"),
+        "dedup": rec.get("dedup"),
+        "sig": "valid" if verified else "unavailable",
+        "eligible": why is None,
+        "ineligible": why,
+    }
+
+
+def summary_metadata(view: TapView, now_ms: int) -> dict:
+    """``--json --metadata-only``: the summary with every item as ``metadata_item`` and presence by name and state
+    only. The header words are the same as ``summary_json``'s."""
+    return {"metadata_only": True, "run": view.run, "manifest_sha256": (view.hello or {}).get("manifest_sha256"),
+            "snapshot": view.snapshot, "receive": view.receive(), "omitted": view.omitted,
+            "health": None if view.health is None else
+            {"state": view.health.get("state"), "reasons": view.health.get("reasons")},
+            "presence": [{"station": (p.get("station") or {}).get("name"), "state": view.presence_state(p)}
+                         for p in view.presence.values() if view.tuned_station(p["station"].get("name") or "")],
+            "items": [metadata_item(r) for r in view.live(now_ms)],
+            "carried": [metadata_item(r, carried=True) for r in view.carried(now_ms)]}
+
+
+def metadata_change(kind: str, data: dict) -> dict:
+    """A followed change for ``--json --metadata-only``: each kind built from named fields, and a kind with no
+    builder printed as its name only."""
+    if kind == "item":
+        return {"change": kind, "item": metadata_item(data)}
+    if kind == "withdrawn":
+        old = data["frame"]
+        return {"change": kind, "ref": data.get("ref"), "reason": data.get("reason"),
+                "station": (old.get("station") or {}).get("name"), "stream": old.get("stream")}
+    if kind == "records_lost":
+        return {"change": kind, "missing": data["missing"], "total": data["total"],
+                "receive": {"health": "degraded", "reasons": ["records_lost"]}}
+    if kind == "presence":
+        return {"change": kind, "station": (data.get("station") or {}).get("name"), "state": data.get("state")}
+    if kind == "health":
+        return {"change": kind, "state": data.get("state"), "reasons": data.get("reasons")}
+    if kind == "fatal":
+        return {"change": kind, "reason": data.get("reason")}
+    return {"change": kind}
+
+
+def json_change(kind: str, data: dict, raw: bool = False, metadata: bool = False) -> dict:
+    if metadata:
+        return metadata_change(kind, data)
     if kind == "item":
         return {"change": kind, "item": json_item(data, raw)}
     if kind == "records_lost":
@@ -479,24 +580,114 @@ def render_change(kind: str, data: dict, now_ms: int) -> str:
     return f"[canticle:ended] the daemon failed ({data.get('reason')}); run tap again once it is back"
 
 
-async def tap(socket_path: str, view: TapView, out: TextIO, follow: bool = False, as_json: bool = False,
-              raw: bool = False, timeout_s: float = 5.0, now_ms: Optional[Callable[[], int]] = None,
-              stop: Optional[asyncio.Event] = None) -> int:
-    """Connect, ask for the join snapshot, print. Returns the exit status; raises TapError on failure."""
-    from . import runner
-    clock = now_ms or runner.now_ms
+def _same_socket(a: str, b: str) -> bool:
+    """True when two paths name one file: the same path once resolved, or the same device and inode."""
+    if os.path.realpath(a) == os.path.realpath(b):
+        return True
     try:
-        reader, writer = await asyncio.wait_for(asyncio.open_unix_connection(socket_path, limit=MAX_LINE), timeout_s)
-    except FileNotFoundError:
-        raise TapError("no_daemon", f"no daemon socket at {socket_path} (is `canticle daemon` running?)")
-    except (ConnectionRefusedError, PermissionError, asyncio.TimeoutError, OSError) as e:
-        raise TapError("connect_failed", f"{socket_path}: {e.__class__.__name__}: {e}")
+        sa, sb = os.stat(a), os.stat(b)
+    except OSError:
+        return False
+    return os.path.samefile(a, b) or (sa.st_dev, sa.st_ino) == (sb.st_dev, sb.st_ino)
+
+
+async def _first_line(loop, sock: socket.socket) -> Optional[bytes]:
+    """The connection's first line, read one byte at a time, so nothing after its newline leaves the kernel's buffer
+    for this process until the caller decides to read on. None if the peer closed first."""
+    buf = bytearray()
+    while len(buf) < MAX_LINE:
+        try:
+            b = await loop.sock_recv(sock, 1)
+        except ConnectionError:
+            return None
+        if not b:
+            return None
+        buf += b
+        if b == b"\n":
+            return bytes(buf)
+    return bytes(buf)
+
+
+async def _metadata_connect(path: str, socket_path: str, view: TapView, timeout_s: float):
+    """Connect to a metadata socket and read its hello before anything else (🌿's S4 on #201). Only a hello that says
+    ``metadata_only`` gets the join-snapshot request; anything else is refused with exit 1, having sent nothing and
+    read nothing past that first line. A path that is the full socket is refused before connecting."""
+    if _same_socket(path, socket_path):
+        raise TapError("not_metadata_socket", f"{path} is the daemon's full socket, not its metadata socket; "
+                       "--metadata-only never reads the full socket")
+    loop = asyncio.get_running_loop()
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.setblocking(False)
     try:
         try:
-            writer.write(REQUEST)
-            await writer.drain()
-        except ConnectionError:      # aborted at accept (uid, not ready, full): reported below as refused
-            pass
+            await asyncio.wait_for(loop.sock_connect(sock, path), timeout_s)
+        except FileNotFoundError:
+            why = (f"the daemon at {socket_path} serves no metadata socket at {path} (a daemon older than #201, or "
+                   "one started with --no-metadata-socket)") if os.path.exists(socket_path) else \
+                  f"no daemon metadata socket at {path} (is `canticle daemon` running?)"
+            raise TapError("no_metadata_socket", why + "; --metadata-only never falls back to the full socket")
+        except (ConnectionRefusedError, PermissionError, asyncio.TimeoutError, OSError) as e:
+            raise TapError("connect_failed", f"{path}: {e.__class__.__name__}: {e}")
+        try:
+            line = await asyncio.wait_for(_first_line(loop, sock), timeout_s)
+        except asyncio.TimeoutError:
+            raise TapError("timeout", f"no hello within {timeout_s:g}s; nothing was requested")
+        if line is None:
+            raise TapError("refused", "the daemon closed the connection before hello: this uid may not be allowed, "
+                           "the daemon may be starting, or it has too many connections")
+        try:
+            hello = json.loads(line)
+        except ValueError:
+            hello = None
+        if not (isinstance(hello, dict) and hello.get("v") == META_V and hello.get("type") == "hello"
+                and hello.get("metadata_only") is True):
+            raise TapError("not_metadata_socket", f"{path} did not open with a metadata-only hello; nothing was "
+                           "requested and nothing past its first line was read")
+        view.apply(hello)
+        try:
+            await loop.sock_sendall(sock, REQUEST)
+        except ConnectionError:
+            raise TapError("closed", "the daemon closed the connection after its hello")
+        return await asyncio.open_unix_connection(sock=sock, limit=MAX_LINE)
+    except BaseException:
+        sock.close()
+        raise
+
+
+async def tap(socket_path: str, view: TapView, out: TextIO, follow: bool = False, as_json: bool = False,
+              raw: bool = False, timeout_s: float = 5.0, now_ms: Optional[Callable[[], int]] = None,
+              stop: Optional[asyncio.Event] = None, metadata: bool = False,
+              metadata_socket: Optional[str] = None) -> int:
+    """Connect, ask for the join snapshot, print. Returns the exit status; raises TapError on failure.
+
+    With ``metadata`` (``--metadata-only``, JSON only) it connects to the daemon's metadata socket
+    (``metadata_socket``, default beside ``socket_path``) and never to ``socket_path``: the daemon sends that socket
+    metadata records only. If the metadata socket is not there it raises ``no_metadata_socket``; it never falls back
+    to the full socket. It requests the snapshot only after a ``metadata_only`` hello (``_metadata_connect``)."""
+    if metadata and (raw or not as_json):
+        raise TapError("usage", "--metadata-only applies only with --json, and never with --unsafe-raw")
+    if view.metadata != metadata:
+        view.use_metadata(metadata)
+    path = (metadata_socket or metadata_socket_path(socket_path)) if metadata else socket_path
+    summarize = (lambda v, t: summary_metadata(v, t)) if metadata else (lambda v, t: summary_json(v, t, raw))
+    from . import runner
+    clock = now_ms or runner.now_ms
+    if metadata:
+        reader, writer = await _metadata_connect(path, socket_path, view, timeout_s)
+    else:
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_unix_connection(path, limit=MAX_LINE), timeout_s)
+        except FileNotFoundError:
+            raise TapError("no_daemon", f"no daemon socket at {path} (is `canticle daemon` running?)")
+        except (ConnectionRefusedError, PermissionError, asyncio.TimeoutError, OSError) as e:
+            raise TapError("connect_failed", f"{path}: {e.__class__.__name__}: {e}")
+    try:
+        if not metadata:
+            try:
+                writer.write(REQUEST)
+                await writer.drain()
+            except ConnectionError:      # aborted at accept (uid, not ready, full): reported below as refused
+                pass
 
         async def next_record(deadline: Optional[float]):
             try:
@@ -529,10 +720,10 @@ async def tap(socket_path: str, view: TapView, out: TextIO, follow: bool = False
                 raise TapError("refused" if view.hello is None else "closed", why)
             view.apply(rec)
         if not follow:
-            print(json.dumps(summary_json(view, clock(), raw)) if as_json else summary(view, clock()), file=out,
+            print(json.dumps(summarize(view, clock())) if as_json else summary(view, clock()), file=out,
                   flush=True)
             return 0
-        print(json.dumps({"tap": summary_json(view, clock(), raw)}) if as_json else summary(view, clock()),
+        print(json.dumps({"tap": summarize(view, clock())}) if as_json else summary(view, clock()),
               file=out, flush=True)
         while stop is None or not stop.is_set():
             read = asyncio.ensure_future(next_record(None))
@@ -552,7 +743,7 @@ async def tap(socket_path: str, view: TapView, out: TextIO, follow: bool = False
                 return 0 if view.ended == "bye" else 4
             for kind, data in view.apply(rec):
                 if as_json:
-                    print(json.dumps(json_change(kind, data, raw)), file=out, flush=True)
+                    print(json.dumps(json_change(kind, data, raw, metadata)), file=out, flush=True)
                 else:
                     print(render_change(kind, data, clock()) + "\n", file=out, flush=True)
         return 0

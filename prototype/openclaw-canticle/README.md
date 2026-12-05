@@ -68,20 +68,23 @@ Contents: [Phases](#phases) · [How it fits](#how-it-fits) · [Tools](#tools) ·
 
 ## Tools
 
-All seven are **optional** tools: a session gets one only when OpenClaw's tool policy allows it. Each acts on the
+All eight are **optional** tools: a session gets one only when OpenClaw's tool policy allows it. Each acts on the
 binding of the plugin instance that registered it. The publish tools are not offered at all unless
 `publish.enabled` is true, never to a sub-agent session (`subagent:…` or `agent:ID:subagent:…`, §15.5), and
-never to a call that names no session.
+never to a call that names no session. `canticle_ack` is offered only to a call whose tool context carries the host's
+continuing-reader capability (bc#161 S3), never to a sub-agent or a call that names no session, and it refuses a
+capability whose scope does not name it. Without the capability the offered tools are the seven above, unchanged.
 
 | Tool | Parameters | Result |
 |---|---|---|
-| `canticle_discover` | `domain`: exact configured unicast DNS domain; `stream`: optional exact public stream name | At most 8 operator-cataloged stations with public streams, key id, in-zone SRV locator hints and TXT mismatch flags. DNS never supplies identity, trust, liveness or a connection. |
+| `canticle_discover` | `domain`: exact configured unicast DNS domain; `stream`: optional exact public stream name | At most 8 operator-cataloged stations with public streams and key id: registered ones under `stations`, with in-zone SRV locator hints and TXT mismatch flags; enrolled ones under `enrolled`, with reasons and no locator. A negative answer under another zone's SOA, an unverifiable negative for the service, a timeout or a SERVFAIL fails the call. DNS never supplies identity, trust, liveness or a connection. |
 | `canticle_listen` | `what`: `new` (default), `journal` or `on_air`; `since`: a cursor; `station`, `stream`: exact names; `limit`: 1–20, default 10; `view`: `digest` (default) or `items`; `includeSelf` | `new` and `journal`: `entries` (each with `seq` and `kind`, and for heard items `idem`, station, stream, class, `disposition`, `source`, times, `air` and marks), `from`, `next`, `truncated`, `pruned_before`, `filtered`, `untrusted`, `receive`. `on_air`: `entries` (each `idem`, `station`, `stream`, `current`, `expires_at`), `known`, `current`, `carried`, `truncated`, `untrusted`, `receive`, and no cursor |
 | `canticle_status` | none | receive health and reasons, join snapshot, subscribed presence and on-air counts, visible journal entry count and what is new for this session, this session's taint and text access, outbox counts. Active mute metadata is returned only to an exact, route-proven, non-subagent session; anonymous and other sessions receive `mutes: hidden`. Never heard text. |
 | `canticle_mute` | `station`, `stream` (either or both, or neither for everything), `ttlSeconds`: 1–86 400; or `clear`: a mute id or `all` | the mute and the active mutes |
 | `canticle_sing` | `stream`, `payload` (required; text, at most 800 bytes); `class`; `stateKey`; `purpose` (at most 128 bytes); `ttlSeconds` (only shortens); `idempotencyKey` | `status`, `item`, `duplicate`, `state`; once on air `expiresAt`, `effective`, `onAir: {epoch, seq}`; `retryAfterMs` with `budget_exhausted`; `reason` |
 | `canticle_hush` | `item`: an outbox row id | `status`, and the row |
 | `canticle_outbox` | `rows`: `live` (default) or `all` | rows newest first (at most 50), each with the payload's sha256 and size, never the payload |
+| `canticle_ack` | `nonce`, `idem`, `renderedSha256` (all required), from a continuing-reader result's ack lines | `claim_id`, `encounter_id`, `already`, `echo_kind: "canticle_ack"`, `scope: "token"`. See [canticle_ack](#canticle_ack-bc161-option-a-s3). |
 
 - **Ids name their binding**, so a binding can tell its own from another's: cursors `j:BINDING:JOURNAL:SEQ`,
   mutes `mute:BINDING:N`, outbox rows `out:BINDING:N`.
@@ -150,6 +153,97 @@ never to a call that names no session.
 - **Gaps are entries, not silence.** `[canticle:gap]` lines mark a lost connection, `records_lost`, a rejoin, a
   truncated or missing join snapshot (`joined_late`) and a run the daemon ended; a header line says when retention
   pruned entries past a cursor (`pruned_before`).
+
+#### Continuing-reader mode (bc#161 Option A, S2)
+
+A prince that elects a later turn with `continue_work` may, on that work-wake turn, pull payload for one exact
+session that is *not* in `listen.payloadSessions`, such as a Discord-bound one. Only the host can open it: OpenClaw
+mints a `canticle.continuing-reader/1` capability for that run (S4, not yet built) and hands it to the tool factory
+context as `continuingReader`. `src/continuing-reader.ts` holds its type and the checks below.
+
+- **Without the capability nothing changes.** Every caller reads exactly as above (#145/#154): payload refused
+  unless listed, digests only for subscribed sessions. With it, `status`, `mute` and the other tools ignore it.
+- **Config.** `listen.continuingReader: { sessionKey }` names the one session: canonical, exact, non-shared, not a
+  sub-agent, with exactly one `listen.subscriptions` entry, not in `payloadSessions`, with `publish.enabled` false and
+  no `delivery.subscriptions`.
+- **Consume.** A malformed capability is refused (`capability_invalid`) with no fallback. Its descriptor must name
+  this caller's session key, session id, lifecycle revision and agent (`capability_mismatch`), and this binding's
+  reader; one `capId` is never accepted for another generation (`capability_reused`). `revalidate()` is awaited
+  and the capability must not have expired (`capability_not_current`). Its ceiling (a `station:stream` list) must sit
+  inside the reader's subscription tune (`ceiling_too_wide`). The capability and every level of its descriptor must
+  be frozen data properties: a getter is refused.
+- **The S4 contract.** The context field is `continuingReader`; absent means the key is missing or `undefined`
+  (`null` is a malformed capability). The ceiling hash is `sha256(JSON.stringify(ceiling.tune))` over exactly the
+  array sent, in its order, with no sorting: `["cael:chatter","*:alerts.*"]` hashes to
+  `45001f72670b960dadc5e8439c73ba92afad573b1b70aa124436a02b5dac3c43`.
+- **Select.** `what: "new"`, `view: "items"` only, from the reader's own checkpoint for that generation. Only items
+  on air now are candidates. Expired, withdrawn, carried and gap items are metadata, counted in `details.counts`
+  (`expired_before_pull`, `withdrawn`, `carried`, `gap`). Pulls run one at a time per binding.
+- **Fence.** Every candidate is claimed in the exposure ledger (`exposure-ledger.json`, S1) before any byte can
+  return; a claim the ledger refuses releases nothing (`exposure_unavailable`).
+- **Release, after every claim.** `revalidate()` is awaited again, the binding must still be running, the
+  capability unexpired, and every item on air again. One that stopped being releasable is withheld and counted
+  (`expired_at_release`, `withdrawn_at_release`, `carried_at_release`, `gap_at_release`); the claim is marked
+  `superseded`, never offered, and the reduced result is claimed once more, then checked again in full. A change
+  after that withholds everything, and the checkpoint stays put so the next pull reads those items again. Only a pass
+  with no change goes on: the ledger's `assertReleasable` (`ledger_not_durable`, `claim_not_acknowledged`,
+  `claim_closed`) and the capability's `assertCurrent()` run synchronously, immediately before the return. A
+  refusal after a claim releases nothing; the claim stays unoffered until the capability's death closes it.
+- **The nonce (S3).** A result that releases items carries a per-result nonce (`canticle-nonce:` and 32 hex digits)
+  on its `[canticle:ack]` line, and one `ack idem=… renderedSha256=…` line per released item. The nonce is in the text
+  only, never in `details`; the claim keeps only its sha256 (`nonce_sha256`). A re-claim renders a new nonce, so a
+  superseded claim's nonce is never returned. Once the result is returned, the claim is marked released (in memory,
+  like the acknowledged set).
+- **What it is not.** A tool return is not an offer, model input or encounter: those are S5's host settlement and
+  S3's `canticle_ack`. There is no wake, no push and no second scheduler.
+
+#### `canticle_ack` (bc#161 Option A, S3)
+
+A later model action in the same run acknowledges a released result by naming its `nonce` and one item's `idem` and
+`renderedSha256`. The ledger then writes one **token receipt** for that result, beside the item rows, in the shape of
+frond-ear#172's `canticle_encounters`: `id`, `layer: "prince_encountered"`, `scope: "token"`, the reader generation
+(`session_key`, `session_id`, `lifecycle_revision`), `cap_id`, `run_id`, `claim_id`, `nonce_sha256`,
+`ordered_by: "released_seen"`, `echoed_at`, `echo_kind: "canticle_ack"`, `echo_boundary: null`,
+`echo_boundary_known: 0` (the plugin sees no compaction boundary). It names no item, rendered hash or byte.
+
+- **What it proves.** RFC-0002 §0.5's prince-encountered layer **for that token only**: a later call named this
+  result's nonce with an item's id and hash. It never says an item was in model input, read or understood.
+- **Item rows never move.** An ack changes no item row: each keeps its own item-level layer (`durable_queued`,
+  `host_returned`, `model_seen` from S5), never `prince_encountered`, and its `echo_*` columns stay empty (kept for
+  frond-ear's vocabulary, as frond-ear's push rows keep none since #170). An ack that names any other field (`layer`,
+  `seen`, `model_seen`, …) is `bad_param`.
+- **What load() checks.** An item row that reads `prince_encountered` or carries an echo, or is seen with no offer, is
+  refused; so are two claims sharing a nonce hash, and a receipt that is malformed, names an item, carries a known
+  boundary, duplicates one for its claim, does not match its claim's generation, capability, run and nonce hash, or
+  has no row of its claim seen no later than itself. What the ack path checked in memory (the claim acknowledged and
+  released by that instance, the capability current and naming the ack, the item on air, the claim still open at
+  that moment) leaves no trace on disk, so load() cannot check it.
+- **Ack authority.** `canticle_listen` alone never authorizes `canticle_ack` (🪨, 12-01): the capability's scope must
+  name it, `{ tool: "canticle_listen", view: "items", ack: "canticle_ack" }`. A listen-only scope
+  (`{ tool: "canticle_listen", view: "items" }`) still pulls, unchanged, and the ack refuses it (`capability_scope`)
+  before asking the host anything. Any other `ack` value is a malformed capability for both tools. This is the S4
+  contract.
+- **Ack before seen is `not_seen`.** The receipt is written only once host settlement (S5) has recorded at least one
+  row of the claim model-seen, no later than the ack (`claimSeen`). load() checks the same predicate against the
+  receipt's `echoed_at`. The receipt names no item, so it stands on its result having reached model input, not on the
+  item the ack named. S5 is not built, so until it is, every ack is refused `not_seen`.
+- **heard().** `ExposureLedger.heard({sessionKey, sessionId, lifecycleRevision, idem})` is claimed ∧ seen (this item
+  included) ∧ echoed (its result has a token receipt written no earlier than this item's own `seen_at`), in exactly
+  that incarnation; `heardOf(row, encounters)` is the same predicate for one row. A sibling seen only after the
+  receipt is not heard. A row closed unoffered is never heard.
+- **Bound to the exact claim.** After the scope, the capability is checked as for the pull (`capability_invalid`,
+  `capability_mismatch`, `capability_reused`, `revalidate()` awaited, `capability_not_current` on expiry). Then, with
+  nothing awaited, the ledger finds the one row of this caller's incarnation, the capability's `capId` and `runId`,
+  the nonce's hash, the idem and the rendered hash. In order, it refuses: no such row (`ack_unmatched`: a wrong
+  nonce, item or hash, another session, generation, capability or run, and a guess read the same); a claim this
+  instance did not commit, so after a reload or restart (`claim_not_acknowledged`); a claim whose result was never
+  returned (`claim_not_released`); a claim superseded, reset or whose capability ended (`claim_closed`); and
+  `not_seen`. Then the item must be on air now (`item_not_on_air`), and `assertCurrent()` runs synchronously before
+  the write.
+- **Durable and idempotent.** The receipt is written through the ledger's atomic write. A failed write refuses it and
+  changes nothing; a write of unknown outcome stops the ledger (`ledger_not_durable`), and that ack's refusal says it
+  may or may not be recorded. One receipt per result: a repeat, or an ack naming another item of the same result,
+  returns `already: true` and writes nothing. Acks run in turn with the continuing pulls.
 
 ### The sing and hush results
 
@@ -378,6 +472,7 @@ For full heard text, add the exact session to `listen.payloadSessions` and use `
 | `listen.subscriptions` | `[]` | At most 64 unique exact `sessionKey` entries, each with 1–16 `tune` patterns using the `listen.tune` grammar. No wildcard session keys. Read scope is empty unless explicitly configured; binding-global ingestion is unchanged. |
 | `listen.includeSelf` | `false` | Show this binding's own subscribed items in reads by default. |
 | `listen.payloadSessions` | `[]` | Canonical exact session keys that may read heard text when the host route resolver is available. Wildcards, prefixes, uppercase spelling and every agent's shared main key (`agent:<id>:<session.mainKey>`, default `main`) are refused (at most 64). |
+| `listen.continuingReader` | none | `{ sessionKey }`: the one session that may read payload with a host-minted continuing-reader capability, and acknowledge it with `canticle_ack`. See [Continuing-reader mode](#continuing-reader-mode-bc161-option-a-s2). |
 | `journal.maxEntries`, `maxBytes`, `maxAgeHours` | 5 000, 8 MiB, 24 | See [Bounds](#bounds). |
 | `publish.enabled` | `false` | Needs `station` and `publish.socket`. Not before P2, and where the Gateway shares a uid with another station's owner, not before each station runs as its own user (#95, #99). |
 | `publish.socket`, `publish.uid` | none, this process's uid | The station's control socket and the uid that must own it. |
@@ -431,8 +526,57 @@ CANTICLE_INTEROP=require node --test 'test/*.test.ts'   # fail, rather than skip
   explicit lowercase unicast domains) and an operator-provisioned `discovery.catalog` (up to 128 entries, each
   `{name, publicKey, publicStreams}`). An empty catalog makes no DNS query. The operator must provision only
   public stream names; DNS `streams`, `sid`, and `k` are cross-check hints and never add names or keys. It reads
-  PTR → instance SRV/TXT only, caps instances at 32, output stations at 8, and cache at 128 records with TTLs
-  no longer than 300 seconds. `.local`/mDNS, DNSSEC validation, connecting and publishing are out of scope.
+  PTR → instance SRV/TXT only, caps instances at 32, output rows at 8 (both lists), and cache at 128 records
+  with TTLs no longer than 300 seconds. `.local`/mDNS, DNSSEC validation, connecting and publishing are out of
+  scope.
+- `canticle_discover` keeps the station finder's contract (#217, #223). A station is **registered**, and listed
+  under `stations` with its locators, only with a PTR, an SRV with at least one in-zone locator, and a §13.2
+  TXT with `txtvers=1`, a `sid` equal to the catalog key id, no disagreeing `k`, and a `streams` key. Every
+  other station the PTR names is **enrolled**: listed under `enrolled` with `reasons` (`srv-absent`,
+  `no-locator`, `txt-absent`, `txt-invalid`, `txt-ambiguous`, `txtvers`, `sid-absent`, `sid`, `k`,
+  `streams-absent`, `unverified-negative`) and no
+  locator. A lapsed lease leaves a PTR alone, which is enrolled. Neither list says a station is alive.
+- It fails closed (#218). A negative answer (NXDOMAIN or NODATA) is an absence only under the domain's own SOA,
+  or a zone cut below it that holds the name. Under another zone's SOA, at any level, or on a timeout or
+  SERVFAIL, the call fails; it never reads as "no stations" or "enrolled". **node:dns cannot show the SOA of a
+  negative answer** (c-ares rejects with `ENOTFOUND`/`ENODATA` and gives no authority section), so on those
+  two the system reader asks the resolver's first server (`getServers()[0]`) the same question once more over
+  UDP, with `src/dns-negative.ts`, a small `node:dgram` reader, and reads the SOA from the reply's authority
+  section. **Absence is verified by one complete response from the first configured server; the earlier
+  node:dns negative is only the trigger.** Nothing of the first answer is combined with the re-ask: the
+  re-ask's own rcode, empty answer section and SOA decide, both whose zone it is and its TTL. It is a fresh,
+  self-contained verdict, not evidence of what c-ares saw, so a foreign-SOA negative followed by an own-SOA
+  re-ask is an absence, and an own-SOA negative followed by a foreign-SOA re-ask fails the call. A re-ask that
+  is positive (the name exists now) reports no absence and gives no locator; it is treated as no SOA read.
+  The negative TTL is min(SOA TTL, SOA minimum), as `dns_browse.py` gives it; a TTL or minimum
+  with the top bit set is read as 0 (RFC 2181 §8), so such a negative is not cached. That reader fails
+  closed: one question, no retry, no EDNS, a 1 s bound; a reply must carry the query's id and echo its
+  question (others are ignored); a truncated (TC) reply is reported, never followed over TCP; every record
+  the header declares, in the answer, authority and additional sections, must be present and whole, with no
+  bytes after the last one; an OPT (EDNS) record, which the reader never asks for, must be the only one, in the
+  additional section, owned by the root, and a nonzero extended RCODE in it (RFC 6891 §6.1.3: the full RCODE
+  is then not NOERROR or NXDOMAIN) is no verdict; and a malformed reply (a declared record missing, trailing bytes, a compression
+  pointer that does not point back, an rdlength past the end, an odd owner label) is no SOA. The re-ask goes
+  to `getServers()[0]`, which is not proof of the server that gave node:dns its negative: c-ares can reorder
+  that list after a failover. The guarantee above does not rely on it. The re-ask's verdict is used only when it is the same negative (NXDOMAIN or NODATA) that node:dns saw.
+  When no SOA is read, a negative for the service fails the call (an empty service can't be told from a
+  resolver that can't see the zone), and a negative for one station's SRV or TXT makes that station enrolled
+  with `unverified-negative` beside `srv-absent`/`txt-absent`: not a place to listen, and not shown absent
+  either. A lapsed lease is normal (bootstrap#1906), so one never fails the call for the other stations. With
+  the zone's own SOA read, an empty fleet zone is "0 stations", and a lapsed lease is a verified
+  `srv-absent`/`txt-absent`; under another zone's SOA, at either level, the call fails.
+- Each TXT RR is read by itself, as in the station's `dns_browse.py`. A station registers only with exactly
+  one TXT RR, valid on its own; keys are never merged across RRs, and more than one TXT RR, whatever each
+  holds, is `txt-ambiguous` (enrolled). A key repeated within one RR is `txt-invalid`.
+- TXT bytes are UTF-8, as the station reads them. node:dns returns each TXT character-string one char per byte
+  (latin1; checked for all 256 byte values on Node 24 and 26), so the system reader recovers the bytes and
+  decodes them as UTF-8. Two checks, as `dns_browse.py`'s replacement decode and U+FFFD check: an RR with bytes
+  that are not UTF-8 is `txt-invalid`, and so is one holding U+FFFD (`EF BF BD` is valid UTF-8 for it) in any
+  key or value. Valid non-ASCII UTF-8 is read as text, and a leading BOM is kept as a character.
+- Cache TTLs only ever come down from what the answer says: a record's TTL (capped at 300 s), a negative
+  answer's min(SOA TTL, SOA minimum) (RFC 2308, capped at 60 s), and a TTL of 0 is not cached at all. An answer
+  with no TTL (node:dns rows carry none) is cached 60 s. An `unverified-negative` has no TTL of its own: it is
+  cached 60 s, or for the TTL of the PTR that listed the station when that is shorter.
 - Typecheck: `tsc -p tsconfig.json` with `typescript` and `@types/node` as locked in
   `.github/ci/openclaw-canticle/` (CI runs it).
 - Two fixtures in `prototype/canticle-station/tests/fixtures/` are written for both this plugin and
