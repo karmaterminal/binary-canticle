@@ -299,7 +299,8 @@ class Station:
         self._forget_keys(now_ms)
         held = st.key_classes.get(state_key) if state_key is not None else None
         if held is not None and held[0] != spec.code:
-            raise ValueError(f"state_key {state_key!r} still carries class {CLASSES[held[0]].name} in this "
+            raise ValueError(f"class-mismatch: state_key {state_key!r} still carries class "
+                             f"{CLASSES[held[0]].name} in this "
                              "epoch; a class change waits until no receiver can hold its mark, or a new "
                              "epoch (§7.8)")
         ttl_ms = int(min(ttl_s if ttl_s is not None else st.cfg.default_ttl_s, st.cfg.default_ttl_s) * 1000)

@@ -777,6 +777,19 @@ class ClassPerStateKeyTest(unittest.TestCase):
         evs = lst.hear(self.item(3, T0 - 1_000, 1), T0 + 1_000)                    # older, chatter
         self.assertEqual(self.reasons(evs), ["class-change"])
 
+    def test_a_rejected_class_change_does_not_block_a_later_valid_item(self):
+        lst = Listener(self.manifest(), ephemeral=True, warmup=False)
+        self.assertIn("item", [e.kind for e in lst.hear(self.item(1, T0, 3), T0)])  # live-state
+
+        refused = lst.hear(self.item(2, T0 + 1_000, 1), T0 + 1_000)                # chatter
+        self.assertEqual(self.reasons(refused), ["class-change"])
+
+        later = lst.hear(self.item(3, T0 + 2_000, 3), T0 + 2_000)                  # live-state again
+        self.assertEqual([e.kind for e in later if e.kind != "presence"], ["superseded", "item"])
+        self.assertEqual(lst.hwm[(SK_ID, self.CHAT, "k")][1:3], (1, 3))
+        self.assertEqual(lst.hwm[(SK_ID, self.CHAT, "k")][4], 3)
+        self.assertEqual([x["seq"] for x in lst.on_air()], [3])
+
     def test_a_new_epoch_may_change_the_class(self):
         lst = Listener(self.manifest(), ephemeral=True, warmup=False)
         lst.hear(self.item(1, T0, 5, ttl=3_600_000), T0)

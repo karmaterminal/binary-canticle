@@ -88,7 +88,8 @@ def _dispatch(station: Station, req: dict, socket_classes: frozenset, *, cue_sto
         return cue_store.dispatch(req, now, socket_classes, grant_loader)
     if op == "sing":
         stream = station.streams.get(req.get("stream"))
-        cls = req.get("class") or (stream.cfg.cls if stream else None)
+        requested_cls = req.get("class")
+        cls = requested_cls or (stream.cfg.cls if stream else None)
         if cls is not None and cls not in socket_classes:
             return {"ok": False, "error": f"class {cls} is not granted to this control socket (§15.4)"}
         kwargs = {k: req[k] for k in ("text", "state_key", "loop", "scope", "purpose", "intensity") if k in req}
