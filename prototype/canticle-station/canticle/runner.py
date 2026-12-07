@@ -89,14 +89,6 @@ def _dispatch(station: Station, req: dict, socket_classes: frozenset, *, cue_sto
     if op == "sing":
         stream = station.streams.get(req.get("stream"))
         requested_cls = req.get("class")
-        # A keyed stream is one class for an epoch (§7.8).  Refuse a control request that would let the
-        # first item choose a class other than the stream default and thereby make every later, correctly
-        # classified value look like a class change.  Unkeyed overrides remain valid (for example, the
-        # finding-ref receipt doorbell shares the advisory distress stream).
-        if (stream is not None and req.get("state_key") is not None and requested_cls is not None
-                and requested_cls != stream.cfg.cls):
-            return {"ok": False, "error": f"class-mismatch: keyed stream {stream.cfg.name!r} is declared "
-                                           f"{stream.cfg.cls}, not {requested_cls}"}
         cls = requested_cls or (stream.cfg.cls if stream else None)
         if cls is not None and cls not in socket_classes:
             return {"ok": False, "error": f"class {cls} is not granted to this control socket (§15.4)"}

@@ -181,6 +181,19 @@ class SingTest(unittest.TestCase):
         self.assertEqual((it.cls, it.ctype, it.state_key, it.scope, it.body_ref), (4, 11, OPEN["incident"], 2, None))
         self.assertEqual(finding.decode(it.body), OPEN)
 
+    def test_a_finding_uses_its_effective_incident_key_on_a_chatter_default_stream(self):
+        """A stream's class is a default, not a per-stream lock: §7.8 keeps class per effective state key."""
+        st = Station(WATCH_SK, (StreamConfig("distress"),), epoch=7, rng=random.Random(3), now_ms=T0,
+                     grant=MANIFEST.entry(WATCH_KID))
+
+        implicit = sing(st, T0, stream="distress", finding=OPEN, **{"class": "advisory"})
+        explicit = sing(st, T0 + 1_000, stream="distress", finding=OPEN, state_key=OPEN["incident"],
+                        **{"class": "advisory"})
+
+        self.assertEqual((implicit["ok"], implicit["seq"], explicit["ok"], explicit["seq"]),
+                         (True, 1, True, 2))
+        self.assertEqual([x.cls for x in st.streams["distress"].ring.values()], [4])
+
     def test_evidence_by_reference_beside_the_finding(self):
         st = station(WATCH_SK)
         sing(st, T0, stream="distress", finding=OPEN, body_ref=REF)

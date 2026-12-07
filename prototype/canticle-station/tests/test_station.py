@@ -526,23 +526,26 @@ class SocketGrantTest(unittest.TestCase):
         self.assertEqual({n: s.head_seq for n, s in st.streams.items()}, {"chatter": 0, "alarm": 0, "reg": 0})
         self.assertTrue(runner._dispatch(st, {"op": "sing", "stream": "chatter", "text": "ok"}, allowed)["ok"])
 
-    def test_dispatch_refuses_a_keyed_class_other_than_the_stream_declaration_without_a_gap(self):
+    def test_dispatch_names_a_same_key_class_change_and_leaves_no_gap(self):
         entry = StationEntry("keeper", wire.public_key_bytes(SK), frozenset({1, 3}),
                              ("chatter", "status"), scopes=frozenset({1}))
         st = Station(SK, (StreamConfig("chatter"), StreamConfig("status", cls="live-state")),
                      epoch=7, now_ms=T0, grant=entry)
         allowed = runner.socket_grant(st)
 
-        refused = runner._dispatch(st, {"op": "sing", "stream": "status", "class": "chatter",
-                                        "state_key": "now", "text": "wrong"}, allowed)
-        self.assertFalse(refused["ok"])
-        self.assertTrue(refused["error"].startswith("class-mismatch:"), refused)
-        self.assertEqual(st.streams["status"].head_seq, 0)
+        first = runner._dispatch(st, {"op": "sing", "stream": "status", "state_key": "now",
+                                      "text": "right"}, allowed)
+        self.assertEqual((first["ok"], first["seq"]), (True, 1))
 
-        # Omitting the class uses the stream declaration, and the refusal left no sequence gap.
+        with self.assertRaisesRegex(ValueError, "^class-mismatch:"):
+            runner._dispatch(st, {"op": "sing", "stream": "status", "class": "chatter",
+                                  "state_key": "now", "text": "wrong"}, allowed)
+        self.assertEqual(st.streams["status"].head_seq, 1)
+
+        # The refusal left no sequence gap, and the key's established class still works.
         accepted = runner._dispatch(st, {"op": "sing", "stream": "status", "state_key": "now",
-                                         "text": "right"}, allowed)
-        self.assertEqual((accepted["ok"], accepted["seq"], st.streams["status"].head_seq), (True, 1, 1))
+                                         "text": "right again"}, allowed)
+        self.assertEqual((accepted["ok"], accepted["seq"], st.streams["status"].head_seq), (True, 2, 2))
 
 
 def _next_epoch_worker(args):
