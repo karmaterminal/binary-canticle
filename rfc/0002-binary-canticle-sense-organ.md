@@ -1221,7 +1221,7 @@ against 0.22 s) and where it is forged from ports that stay (B2: worst 0.099 s a
 flood of the newcomer's own key (B3) has no bound on any tree: N0 passes 1 of 8 cells, and a copy is heard
 with p ≈ 7.2 % at 20 000/s and 2.2 % at 100 000/s
 `[built+tested: binary-canticle@1f1c4a9:reports/measurement/2026-11-24-newcomer-recovery/REPORT.md:33 | N0 cells on fix]`.
-#173 and #178 landed on 2026-11-28 on decision (A), which #178's body records for 🌫 and 🍃: B1 and B2 are
+#173 and #178 landed on 2026-11-28 on decision (A), [recorded in #178's body](https://github.com/karmaterminal/binary-canticle/pull/178) for 🌫 and 🍃: B1 and B2 are
 the guarantee, and B3 is its measured, stated limit. #202 (merged as `19d81ec`, the #177 remainder: at most
 one intake turn pending at a time) came after those runs. Its row W re-run and the first-frame re-runs it
 lists are owed, and #177 stays open.
@@ -1386,7 +1386,7 @@ First-hop fairness and newcomer recovery evidence still matters to any host-join
 verified-repeat → verify → debit order does not by itself rescue a newcomer during churn. #178
 claims a per-key bound only while the newcomer's own key is not forged (B1). Under churned
 own-key forgery (B3) it claims no bound, and #173's pass-3 bar (N0) remains unmet. 🌫 and 🍃
-accepted B3/N0 as a measured limit for the merged first-hop source on #178's decision (A),
+accepted B3/N0 as a measured limit for the merged first-hop source on [#178's recorded decision (A)](https://github.com/karmaterminal/binary-canticle/pull/178),
 not as a passed bound or clearance for this composed host join (§7.4). N1 tests
 other keys on the same host and cannot stand in for N0. Under-rate trials are invalid evidence,
 not delivery failures. A successful
@@ -1459,7 +1459,7 @@ an aspirational paragraph make a local fixture “installed.” This is the chan
 
 | Slice | Required positive | Required negative / unknown | Gate |
 | --- | --- | --- | --- |
-| Deterministic source → ear | signed item, bounded loss/gap, expiry and cursor receipts on one opted-in host, subject to the stated B3/N0 limit | forged/replayed/expired item and restart without durable marks fail closed; no B3 bound inferred from N1 | #175 open; #173 and #178 merged first-hop evidence with B3/N0 accepted as a measured limit (§7.4), not installation gates |
+| Deterministic source → ear | signed item, bounded loss/gap, expiry and cursor receipts on one opted-in host, subject to the stated B3/N0 limit | forged/replayed/expired item and restart without durable marks fail closed; no B3 bound inferred from N1 | #175 open; #173 and #178 merged first-hop evidence with B3/N0 stated as the measured limit in [#178's decision (A)](https://github.com/karmaterminal/binary-canticle/pull/178) (§7.4), not installation gates |
 | Claude ear → session | exact item custody and later token echo | offered alone remains host-returned; reattach keeps its reader, while a fork with a new session ID must not be attested as an empty-history birth | frond-ear#117, #127, #185 |
 | OpenClaw ear → continuing prince | elected continuation, same exact session pull and later ID/hash ack | isolated child, stale generation, cancelled turn and pending-write failure do not become encounter | #161 |
 | Model/room fence | exact allowed input and bound-room effect | item text cannot smuggle instructions or egress via an unfenced tool/announcement | #165 |
