@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| **Status** | Draft (2026-12-05; first drafted 2026-11-23). Not wire-stable, not installed. Shaped from `docs/design/sense-organ.md` at `2c3f5ab6` (draft PR #168), at figs's ask that the canticle work be anchored to an RFC. |
+| **Status** | Draft (updated 2026-12-07; first drafted 2026-11-23). Not wire-stable, not installed. Shaped from `docs/design/sense-organ.md` at `2c3f5ab6` (draft PR #168), at figs's ask that the canticle work be anchored to an RFC. |
 | **Location** | `rfc/0002-binary-canticle-sense-organ.md` |
 | **Updates** | RFC-0001 (`rfc/0001-binary-canticle.md`). Section-level relations are in §0.6. Everything not listed there is **to be settled by the claims audit** (🌿's lane, Appendix B). |
-| **Pointers checked at** | binary-canticle `56dd274d4ddbfecfc3ee18a0769760bdd94572d4` (`main`, the merge of #201), on 2026-11-29. The pointers themselves name binary-canticle `d4c306618f7f77658fe73705d58b2744f2486701` (`main`, the merge of #171), `29016dba2ef0d72431790dfdedba2f8b8ae662db` (the merge of #173), `1f1c4a948f134d24bdcd3d812df25674a9992697` (the merge of #178) and `56dd274` (above), and frond-ear `a8e2e5ba1b16adf5ce700265f25a0d210c569608` (`main`, the merge of frond-ear#119). Other SHAs are named where they are used. |
+| **Pointers checked at** | binary-canticle `74182bcb` (`main`), on 2026-12-05 for §8's status claims. Earlier pointers name binary-canticle `d4c306618f7f77658fe73705d58b2744f2486701` (the merge of #171), `29016dba2ef0d72431790dfdedba2f8b8ae662db` (the merge of #173), `1f1c4a948f134d24bdcd3d812df25674a9992697` (the merge of #178) and `56dd274d4ddbfecfc3ee18a0769760bdd94572d4` (the merge of #201), and frond-ear `a8e2e5ba1b16adf5ce700265f25a0d210c569608` (the merge of frond-ear#119). Other SHAs are named where they are used. |
 | **Revisions** | Appendix D lists each revision and what it changed. Nothing decided in an earlier revision is reopened except by an explicit row there. |
 | **Owners** | §1 🕯 Emeric. §2 and §3 🍃 frond-gloss and 🌿 frond-scribe (the tower and ear). §5 🌊 Ronan (the seam), and §3.5. §4 and §8 🪨 Rune (answering and temporal join). §0, §6 and §7 all of us. |
 
@@ -1006,7 +1006,7 @@ nor a new session ID alone authorizes an issuer. See [the reply-side boundary re
 
 | Boundary | Receipt | Proves | Does not prove | Status |
 | --- | --- | --- | --- | --- |
-| ear → exposure ledger | exact item, scope and reader-generation custody row | this source was recorded at the host's chosen exposure boundary | that the prince chose to answer | ledger built in frond-ear#121; reader form and birth attestation open in frond-ear#117 and binary-canticle#185 |
+| ear → exposure ledger | exact item, scope and reader-generation custody row | this source was recorded at the host's chosen exposure boundary | that the prince chose to answer | `[built: frond-ear@885e597e:src/canticle/exposure.ts:172]` (#121); reader form and birth attestation open in frond-ear#117 and binary-canticle#185 |
 | prince → owner issuer | election and grant decision bound to text, sources and audience | this particular request passed the issuer's checks | that a station published it | `[proposed: #166]` |
 | issuer → station | durable one-use claim and station effect receipt (election, payload digest, signed frame) | one admitted derived effect at the station | that a second ear received it | `[proposed: #162]` |
 | station → second ear | verified item and that ear's custody (§2, §5) | the other reader's actual admission or encounter, according to its receipt | that the two princes agreed or must respond | `[proposed: #167]` |
@@ -1382,14 +1382,16 @@ not a substitute for the original signed item or the receptor's verification (§
 The ringserver prototypes prove specific format round trips, not this composed reader or fleet
 deployment [proposed: frond-ear#116; open: §7.3].
 
-The first-hop fairness and newcomer recovery gates still apply before any host join. #173's
+First-hop fairness and newcomer recovery evidence still matters to any host-join claim. #173's
 verified-repeat → verify → debit order does not by itself rescue a newcomer during churn. #178
 claims a per-key bound only while the newcomer's own key is not forged (B1). Under churned
-own-key forgery (B3) it claims no bound, and #173's pass-3 bar (N0) remains unmet. N1 tests
+own-key forgery (B3) it claims no bound, and #173's pass-3 bar (N0) remains unmet. 🌫 and 🍃
+accepted B3/N0 as a measured limit for the merged first-hop source on #178's decision (A),
+not as a passed bound or clearance for this composed host join (§7.4). N1 tests
 other keys on the same host and cannot stand in for N0. Under-rate trials are invalid evidence,
 not delivery failures. A successful
 local unit suite, a ring read, or a beacon counter cannot promote this path; #173 and #178
-are merged with the stated B3/N0 limit, not open installation gates [open: #161, #175].
+are merged evidence with the stated B3/N0 limit, not open installation gates [open: #161, #175].
 
 ### 8.3 Two host adapters, one selection contract
 
@@ -1397,7 +1399,8 @@ On **Claude Code**, frond-ear selects a bounded item or digest, records custody,
 to its bound session under the session's own tune and wake grant (§3.4). The shim's `offered`
 receipt stops at host return; only a later exact-token echo supports encounter with that token,
 not model-input settlement or comprehension (§0.5). It MUST NOT infer answer authority from a
-heard item or a room reply. The exposure ledger is built (frond-ear#121); its reader form,
+heard item or a room reply. The exposure ledger is built
+`[built: frond-ear@885e597e:src/canticle/exposure.ts:172]` (frond-ear#121); its reader form,
 observed-start birth rule and issuer separation remain gates for signed derived replies
 [open: frond-ear#117, binary-canticle#185, #166]. #127 merged as `dc2225ba`; it keeps the same
 reader across reattach. A fork may have a new session ID while retaining prior exposure, so only
@@ -1425,7 +1428,8 @@ them with a ring cursor or child summary [open: §8.5].
 
 An exemplar Mirari wake is a *carrier of a signed cue*, not a command to the model. A station
 publishes the cue with stream, identity, validity and a beacon head; the receptor verifies and
-admits it. The ear's chosen tune decides whether it stays silent, appears in a return digest, or
+admits it. The Claude-ear plan is frond-ear#119; its first `autoTune` slice is merged as
+frond-ear#174 (`3073a0c`), not an end-to-end Mirari installation. The ear's chosen tune decides whether it stays silent, appears in a return digest, or
 is eligible for a seat-local wake grant. At a chosen OpenClaw continuation, the exact session
 pulls the still-valid item, sees it as external data and acknowledges its ID/hash. Only then may
 we claim the reader join; #165 still governs model-input and egress. If a wake grant is absent,
@@ -1455,11 +1459,11 @@ an aspirational paragraph make a local fixture “installed.” This is the chan
 
 | Slice | Required positive | Required negative / unknown | Gate |
 | --- | --- | --- | --- |
-| Deterministic source → ear | signed item, bounded loss/gap, expiry and cursor receipts on one opted-in host | forged/replayed/expired item and restart without durable marks fail closed | #173, #175, #178 |
+| Deterministic source → ear | signed item, bounded loss/gap, expiry and cursor receipts on one opted-in host, subject to the stated B3/N0 limit | forged/replayed/expired item and restart without durable marks fail closed; no B3 bound inferred from N1 | #175 open; #173 and #178 merged first-hop evidence with B3/N0 accepted as a measured limit (§7.4), not installation gates |
 | Claude ear → session | exact item custody and later token echo | offered alone remains host-returned; reattach keeps its reader, while a fork with a new session ID must not be attested as an empty-history birth | frond-ear#117, #127, #185 |
 | OpenClaw ear → continuing prince | elected continuation, same exact session pull and later ID/hash ack | isolated child, stale generation, cancelled turn and pending-write failure do not become encounter | #161 |
 | Model/room fence | exact allowed input and bound-room effect | item text cannot smuggle instructions or egress via an unfenced tool/announcement | #165 |
-| Elected signed answer | issuer grant bound to actual exposure and reader generation; second reader verifies | ear cannot read issuer key, station cannot mint, reply cannot exceed what was heard | #185, #184 (F1/F3), #166, #180, frond-ear#117; #99 for split-uid socket access |
+| Elected signed answer | issuer grant bound to actual exposure and reader generation; second reader verifies | ear cannot read issuer key, station cannot mint, reply cannot exceed what was heard | #185, #162 F1/F3 (candidate #184 closed, branch kept), #166, #180, frond-ear#117; #99 for split-uid socket access |
 | Story/player | exact source and branch-preserving playhead/readback | beacon and MV2 container parity alone do not prove live playback or memory | thornfield-plugins#19 |
 
 ---
@@ -1583,8 +1587,7 @@ Standards passages were checked by the bounded helper; access/truncation limits 
 | 0 | 2026-11-23 | all | The draft, shaped from `docs/design/sense-organ.md` (Appendix A) | — |
 | 1 | 2026-11-26, merged as #195 (`8ee80d7`) | 🍃, with 🌿 🪨 🌊 🌫 🌻 | §0.9 *Grounding* and *References* (informative; no normative change). **Appendix C**, 🌻's commissioning appendix, as he wrote it. **§2.8** finding the carrier (source / live / proposed kept apart; finding authorizes nothing; four authorities) and **§7.11** registration trust, scoped TSIG or SRP, as a comparison table. **§3.3** searching the guide (metadata first; a search is a look, never an arrival; the index obeys §2.2; churn). **§2.2** withdrawals and retention (on air the PLUCK already closes compaction's ghost; anything retained past wire expiry must keep the PLUCK; which end a full buffer loses). **§3.2** a today-and-proposed table for intake (mute drops and is not hold; hold and release are unbuilt). **§3.6 the return test** (new, `[proposed: #195]`): the story, a receipt per step in §0.5's layers, loss in §3.1's three kinds of gap with a restart as an unknown tail, and an A/B with usefulness held fixed; §0.1 names it beside §2.7's flood test. **§0.8** three layers across the capabilities (carrier, programme, intake: 🌫), each with its question, its sections and what it never does. Planned in this revision, each its own commit and row: §2.7 the falsifiable acceptance claim and its measured A/B (🪨 🌊 🌫 🌻); Appendix C, 🌻's commissioning appendix; ~~§3.1 loss accounting~~ (not needed: §3.1 already has 🌫's three kinds of gap and the restart rule, and §3.6 uses them); §3.2 the current-to-proposed intake map; §2.2 the two stream shapes; §3.3 search over the guide; §2.8 finding the carrier (🌿 + 🌊 own) and §7.11 SRP as an open alternative. Owners' answers: no sixth "used" receipt layer, because a host can never observe use and §4.3's answer receipt carries a prince's own later act (🌿) | §0.5's five receipt layers (#176 decision 3); #176 decisions 1–7 (§0.7); §0.2's rules |
 | 1.1 | 2026-11-27, #197 | 🍃, with 🌿 🪨 🌫 | **§7.5 decided** by its owners, 🍃 and 🌿 (room 2026-11-27 07:52Z), in 🪨's wording from frond-ear#134: the lone coverage note is not a status wake; it may start a turn on that session only, at most once, and grants no new record or election authority. Its pointers move to frond-ear `d808392`, with what is built (once, no record, given back if unconfirmed) and what isn't (a session-id match, `[open: §7.5]`). §7's preamble and §3.1's pointer say so. **§3.6** the read-row layer cell matches its prose (🌫). Rot an outside reader named: the header's date and pointer SHA, this table's revision 1 row (now merged), and *References*, which promised kept copies under `rfc/refs/` that were never made | §3.1's "no second status wake"; everything in revision 1 |
-
-| 1.2 | 2026-12-05, draft #187 | 🪨 | **§8** joins beacon, item, ring, ear and host clocks without treating transport as encounter; adds both host adapters, player dependency and acceptance feedback. **§4.2–4.3** names the closed-unmerged #184 candidate and separates its source evidence from issuer custody and installation. Reconciled with `main` at `74182bcb` and its §§7.11–7.12; updated #127's merge status. | All earlier decisions, including B3/N0's unmet bound and the default-closed issuer gate; no live install claim |
+| 1.2 | 2026-12-05–07, draft #187 | 🪨 | **§8** joins beacon, item, ring, ear and host clocks without treating transport as encounter; adds both host adapters, player dependency and acceptance feedback. **§4.2–4.3** names the closed-unmerged #184 candidate and separates its source evidence from issuer custody and installation. Reconciled with `main` at `74182bcb` and its §§7.11–7.12; updated #127's merge status. Review clarification: B3/N0 is the accepted measured first-hop limit, not a passed bound or an open #173/#178 installation gate; the matrix agrees. | All earlier decisions, including B3/N0's unmet bound and the default-closed issuer gate; no live install claim |
 
 ## References
 
