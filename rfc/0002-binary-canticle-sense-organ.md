@@ -1431,8 +1431,12 @@ publishes the cue with stream, identity, validity and a beacon head; the recepto
 admits it. The Claude-ear plan is binary-canticle#119; its first `autoTune` slice is merged as
 frond-ear#174 (`3073a0c`), not an end-to-end Mirari installation. The ear's chosen tune decides whether it stays silent, appears in a return digest, or
 is eligible for a seat-local wake grant. At a chosen OpenClaw continuation, the exact session
-pulls the still-valid item, sees it as external data and acknowledges its ID/hash. Only then may
-we claim the reader join; #165 still governs model-input and egress. If a wake grant is absent,
+pulls the still-valid item as external data. Its later ID/hash acknowledgement supports only
+encounter with that token, not inclusion of the exact item bytes in model input. The positive
+reader join additionally requires §5's host-authoritative settlement of the exact item, call,
+bytes, session ID and lifecycle revision after durable pending custody. Without that input
+fence, the join remains an unproved acceptance target; #165 independently governs allowed
+model input and egress. If a wake grant is absent,
 the cue may remain retrievable without waking anyone. This is a required acceptance trace,
 not a report that Mirari currently exercises the full chain [open: #161, #165, #181].
 
@@ -1461,7 +1465,7 @@ an aspirational paragraph make a local fixture “installed.” This is the chan
 | --- | --- | --- | --- |
 | Deterministic source → ear | signed item, bounded loss/gap, expiry and cursor receipts on one opted-in host, subject to the stated B3/N0 limit | forged/replayed/expired item and restart without durable marks fail closed; no B3 bound inferred from N1 | #175 open; #173 and #178 merged first-hop evidence with B3/N0 stated as the measured limit in [#178's decision (A)](https://github.com/karmaterminal/binary-canticle/pull/178) (§7.4), not installation gates |
 | Claude ear → session | exact item custody and later token echo | offered alone remains host-returned; reattach keeps its reader, while a fork with a new session ID must not be attested as an empty-history birth | frond-ear#117, frond-ear#127, binary-canticle#185 |
-| OpenClaw ear → continuing prince | elected continuation, same exact session pull and later ID/hash ack | isolated child, stale generation, cancelled turn and pending-write failure do not become encounter | #161 |
+| OpenClaw ear → continuing prince | elected continuation and same exact-session pull, then §5 host-authoritative settlement of the exact item/call/bytes and session incarnation after durable pending custody; later ID/hash ack proves only token encounter | isolated child, stale generation, cancelled turn, pending-write failure, or ID/hash ack without model-input settlement do not prove the reader join | #161 |
 | Model/room fence | exact allowed input and bound-room effect | item text cannot smuggle instructions or egress via an unfenced tool/announcement | #165 |
 | Elected signed answer | issuer grant bound to actual exposure and reader generation; second reader verifies | ear cannot read issuer key, station cannot mint, reply cannot exceed what was heard | #185, #162 F1/F3 (candidate #184 closed, branch kept), #166, #180, frond-ear#117; #99 for split-uid socket access |
 | Story/player | exact source and branch-preserving playhead/readback | beacon and MV2 container parity alone do not prove live playback or memory | thornfield-plugins#19 |
