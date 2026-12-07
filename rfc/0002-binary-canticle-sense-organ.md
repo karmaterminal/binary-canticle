@@ -994,7 +994,7 @@ The reviewed, **closed without merge** #184 head `1bbf0634` addresses those find
 candidate source, not on `main` or in a provisioned seat: the issuer signs an Ed25519 capability and the station verifies with its public
 key, refusing invalid issuer keys; the effective grant stays narrowed across restart; and every
 causal source contributes its recorded scope, so an unrecorded or wider reply is refused
-`[built+tested: binary-canticle@1bbf0634:prototype/canticle-station/canticle/derived_reply_proposal.py:243 | prototype/canticle-station/tests/test_derived_reply_proposal.py:537]`.
+`[built+tested: binary-canticle@1bbf0634:prototype/canticle-station/canticle/derived_reply_proposal.py:243 | prototype/canticle-station/tests/test_derived_reply_proposal.py:456 | prototype/canticle-station/tests/test_derived_reply_proposal.py:487 | prototype/canticle-station/tests/test_derived_reply_proposal.py:537]`.
 This does **not** place the issuer key beyond the ear uid or make its API safe to command freely
 `[open: binary-canticle#185]`. The second-uid daemon socket is a separate prerequisite for a
 split-uid station `[open: binary-canticle#99]`; #166 still owns reviewer/lander, ledger provisioning
@@ -1402,7 +1402,7 @@ not model-input settlement or comprehension (§0.5). It MUST NOT infer answer au
 heard item or a room reply. The exposure ledger is built
 `[built: frond-ear@885e597e:src/canticle/exposure.ts:172]` (frond-ear#121); its reader form,
 observed-start birth rule and issuer separation remain gates for signed derived replies
-[open: frond-ear#117, binary-canticle#185, #166]. #127 merged as `dc2225ba`; it keeps the same
+[open: frond-ear#117, binary-canticle#185, #166]. frond-ear#127 merged as `dc2225ba`; it keeps the same
 reader across reattach. A fork may have a new session ID while retaining prior exposure, so only
 an observed `startup` or `clear` before any push could support a birth claim. That birth rule is
 not yet built `[open: frond-ear#117]`.
@@ -1428,7 +1428,7 @@ them with a ring cursor or child summary [open: §8.5].
 
 An exemplar Mirari wake is a *carrier of a signed cue*, not a command to the model. A station
 publishes the cue with stream, identity, validity and a beacon head; the receptor verifies and
-admits it. The Claude-ear plan is frond-ear#119; its first `autoTune` slice is merged as
+admits it. The Claude-ear plan is binary-canticle#119; its first `autoTune` slice is merged as
 frond-ear#174 (`3073a0c`), not an end-to-end Mirari installation. The ear's chosen tune decides whether it stays silent, appears in a return digest, or
 is eligible for a seat-local wake grant. At a chosen OpenClaw continuation, the exact session
 pulls the still-valid item, sees it as external data and acknowledges its ID/hash. Only then may
@@ -1460,7 +1460,7 @@ an aspirational paragraph make a local fixture “installed.” This is the chan
 | Slice | Required positive | Required negative / unknown | Gate |
 | --- | --- | --- | --- |
 | Deterministic source → ear | signed item, bounded loss/gap, expiry and cursor receipts on one opted-in host, subject to the stated B3/N0 limit | forged/replayed/expired item and restart without durable marks fail closed; no B3 bound inferred from N1 | #175 open; #173 and #178 merged first-hop evidence with B3/N0 stated as the measured limit in [#178's decision (A)](https://github.com/karmaterminal/binary-canticle/pull/178) (§7.4), not installation gates |
-| Claude ear → session | exact item custody and later token echo | offered alone remains host-returned; reattach keeps its reader, while a fork with a new session ID must not be attested as an empty-history birth | frond-ear#117, #127, #185 |
+| Claude ear → session | exact item custody and later token echo | offered alone remains host-returned; reattach keeps its reader, while a fork with a new session ID must not be attested as an empty-history birth | frond-ear#117, frond-ear#127, binary-canticle#185 |
 | OpenClaw ear → continuing prince | elected continuation, same exact session pull and later ID/hash ack | isolated child, stale generation, cancelled turn and pending-write failure do not become encounter | #161 |
 | Model/room fence | exact allowed input and bound-room effect | item text cannot smuggle instructions or egress via an unfenced tool/announcement | #165 |
 | Elected signed answer | issuer grant bound to actual exposure and reader generation; second reader verifies | ear cannot read issuer key, station cannot mint, reply cannot exceed what was heard | #185, #162 F1/F3 (candidate #184 closed, branch kept), #166, #180, frond-ear#117; #99 for split-uid socket access |
