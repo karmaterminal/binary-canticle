@@ -43,6 +43,7 @@ POINTER = re.compile(r"^(?P<repo>[A-Za-z0-9_.-]+)@(?P<sha>[0-9a-f]{7,40}):(?P<pa
 REFERENCE = re.compile(r"(#\d+|§\d)")
 LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+")
 FENCE = re.compile(r"^\s*(```|~~~)")
+ATX_HEADING = re.compile(r"^\s*#{1,6}(?:\s|$)")
 OFF, ON = "<!-- claim-check: off -->", "<!-- claim-check: on -->"
 DEFAULT_FILES = ("rfc/0002-binary-canticle-sense-organ.md",)
 
@@ -82,7 +83,7 @@ def units(text: str):
         if not body.strip():
             yield from flush()
             continue
-        if body.lstrip().startswith("|") or body.lstrip().startswith("#"):
+        if body.lstrip().startswith("|") or ATX_HEADING.match(body):
             yield from flush()
             yield n, [body]
             continue
