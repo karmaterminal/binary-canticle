@@ -1,0 +1,17 @@
+[package]
+name = "canticle-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Bounded Binary Canticle frame v2 verification and deterministic CBOR"
+
+[dependencies]
+curve25519-dalek.workspace = true
+ed25519-dalek.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+hex.workspace = true
+serde_json.workspace = true

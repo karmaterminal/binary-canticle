@@ -1,2 +1,3 @@
 .github/ci/openclaw-canticle/node_modules/
 prototype/openclaw-canticle/dist/
+/target/
