@@ -1,0 +1,11 @@
+[package]
+name = "canticle-score"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Bounded local cantillation score notation and textual rendering"
+
+[dependencies]
+serde_json.workspace = true

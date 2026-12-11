@@ -43,6 +43,11 @@ fn prints_verified_metadata_without_claiming_trust_freshness_or_admission() {
     let output = verify_stdin(&public, &datagram, false);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(output.stderr.is_empty());
+    assert_eq!(output.stdout.as_slice(), concat!(
+        r#"{"signature_verified":true,"trust":"not_assessed","freshness":"not_assessed","admission":"not_assessed","kind":"item","key_id":"21fe31dfa154a261","#,
+        r#""epoch":1,"stream_id":1,"seq":"1","class":1,"issued_at_ms":"1790000000000","expires_at_ms":"1790000060000"}"#,
+        "\n",
+    ).as_bytes());
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["signature_verified"].as_bool(), Some(true));
     for gate in ["trust", "freshness", "admission"] {

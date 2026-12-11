@@ -1,0 +1,24 @@
+[
+  "canticle-score/0",
+  [
+    ["joined", "leave room for an answer", [
+      ["phrase", ["event"], 3, null, null, [
+        ["join", ["bytes", 0, 11], 2, "bind-next", ["within", 2, null], []],
+        ["release", ["bytes", 11, 24], 2, "divide", null, []]
+      ]]
+    ]],
+    ["held", "leave room for an answer", [
+      ["weight", ["bytes", 0, 10], 2, "divide", ["postpositive", 10, null], [
+        ["suspend", ["bytes", 10, 10], 1, null, null, []]
+      ]],
+      ["release", ["bytes", 11, 24], 2, "divide", null, []]
+    ]],
+    ["turned", "leave room for an answer", [
+      ["⟜", ["bytes", 10, 10], null, null, null, []],
+      ["weight", ["bytes", 11, 24], 2, "divide", null, []]
+    ]],
+    ["return", "leave room", [["echo-local", ["event"], null, null, null, []]], "joined"],
+    ["fragment", "for an answer", [], "not-in-this-score"],
+    ["rest", null, []]
+  ]
+]

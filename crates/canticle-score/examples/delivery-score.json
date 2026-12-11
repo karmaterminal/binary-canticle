@@ -1,0 +1,14 @@
+[
+  "canticle-score/0",
+  [
+    ["A1", "leave room", [["first", ["event"], 2, null, null, []]]],
+    ["A2", "leave room", [
+      ["refrain", ["event"], 2, "divide", null, [
+        ["⟜", ["bytes", 6, 10], 1, null, ["prepositive", 6, null], []]
+      ]]
+    ], "A1"],
+    ["A3", "this phrase was not observed", [["unseen-mark", ["event"], null, null, null, []]]],
+    ["A4", "an answer", []],
+    ["rest", null, []]
+  ]
+]

@@ -111,3 +111,88 @@ fixture execution, workload, CI, service action or commit. No stateful
 freshness, first-heard, replay, manifest or receive service claim. The
 initial validation gate above still applies, now including the new tests.
 Paused for explicit parent quiet-window release and test authorization.
+
+## CANTILLATION_SOURCE_IN_PROGRESS
+
+Same #237 lane on parent checkpoint `249570f87b68ccb90883eb37bd73937c61519750`.
+Peer feedback from Scribe and Ronan is pending, not received. #219 is
+open lineage, not merged behavior. No wire or authority change is planned.
+
+Initial local plan (superseded at the checkpoint below): `canticle-score/0`,
+an array-only JSON document of ordered
+occurrences. Each has a local label, Unicode text (or explicit chosen quiet),
+ordered author-named event/UTF-8 byte span marks, and at most one earlier
+occurrence label. Absent reference material stays visibly unavailable. The
+pure `canticle-score` API parses, exposes immutable occurrences and renders
+plain or marked text. No object keys are allowed, avoiding duplicate-key
+ambiguity. Display escapes terminal controls without rewriting stored text.
+Provisional caps: 16 KiB input and output, six array levels, 16 occurrences,
+16 marks per occurrence, 1 KiB text per occurrence, 64 bytes per mark name,
+32 bytes per label and one reference per occurrence. The CLI adds only
+`score render --mode plain|marked --input PATH|-`. All execution remains held.
+
+## CANTILLATION_SOURCE_READY_TESTS_HELD
+
+Same persistent #237 lane, on parent source checkpoint
+`249570f87b68ccb90883eb37bd73937c61519750`; original frame contract and vector
+baseline `0fe4f1ca95f116c3a924d34b399597354d4028c7`. Scribe, Gloss and Ronan
+feedback was received and incorporated before source freeze (memos 02/03/04).
+These are local source corrections, not endorsement, tests, or release.
+The #219 study remains open lineage, not normative behavior here.
+
+- Scribe: bounded governed span trees with ordered children, optional rank
+  and structural roles, a conjunctive next-sibling link, and an equal-text,
+  equal-mark-multiset hierarchy minimal pair. Authored returns have distinct
+  labels and `return_of`; rendering is read-only. Future distinct ITEM
+  identity is documentation only, not a wire, evidence-root or expiry change.
+- Gloss: separate placement, anchor and optional stress offsets over
+  unnormalized UTF-8. Inclusive boundary rules, no inference of stress from
+  prepositive/postpositive placement, and no deduplication of doubled marks.
+  The display is coordinate notation, not grapheme/font/audio performance.
+- Ronan: a pure bounded authored-order delivery projection by observed
+  labels only. The A2 return is distinct from A1 and appears once despite
+  a repeated observation. Missing A3 stays unknown, early A4 stays in
+  authored order, and a delivered explicit rest is distinct from both.
+  No payload matching, invented history, transport or numeric-label inference.
+- The pure `canticle-score` crate uses the existing serde_json pin. The
+  experimental array-only JSON refuses all objects, limits input/output
+  to 16 KiB each, array depth to 10, mark-tree depth to 3, marks and
+  occurrences to 16 each (marks per occurrence), and observations to 32.
+  Text, labels and mark names have separate byte limits. Only the existing
+  CLI opens an explicitly supplied input. Plain and marked modes escape
+  display controls; the frame verifier keeps its 1,201-byte read sentinel
+  and prior metadata output. No new external dependency or lockfile.
+
+### Exact changed paths from the parent checkpoint
+
+- `Cargo.toml`
+- `crates/canticle-cli/Cargo.toml`
+- `crates/canticle-cli/src/main.rs`
+- `crates/canticle-cli/src/score_cli.rs`
+- `crates/canticle-cli/tests/offline.rs`
+- `crates/canticle-cli/tests/score.rs`
+- `crates/canticle-score/Cargo.toml`
+- `crates/canticle-score/src/lib.rs`
+- `crates/canticle-score/tests/score.rs`
+- `crates/canticle-score/examples/delivery-score.json`
+- `crates/canticle-score/examples/leave-room.json`
+- `crates/canticle-score/examples/leave-room.plain.txt`
+- `crates/canticle-score/examples/leave-room.marked.txt`
+- `docs/development/cantillation-score.md`
+- `.github/copilot-log/20261208-production-rust-core.md`
+
+**TESTS NOT RUN.** Authored 16 score-library and three score-CLI tests;
+strengthened the existing frame-CLI output assertion. Only static source
+inspection and whitespace checks were done. Original vectors matched the
+contract base byte for byte. No workorder, protocol library, RFC, archive
+or prototype edits, and no Cargo, formatter, resolution/fetch, imports,
+runtime/fixtures, network/CI, service or Git commit/push.
+
+Ronan's memo 05 releases the restricted load reservation for **one parent
+runner after this pause and independent source inspection**. The writer
+does not run Cargo. Parent refreshes load/process checks, then owns
+offline/nice+10/single-build-job/serial-test validation. If an offline
+cached crate is missing, stop and name it. Toolchain, dependency resolution,
+format/build/tests and exact source acceptance remain unverified. Questions
+about a shared legend, usefulness, richer placement semantics, and any
+future admitted transport shape stay open. Parent owns publication.

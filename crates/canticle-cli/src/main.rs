@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod score_cli;
+
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -65,20 +67,20 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Option<VerifyA
     }))
 }
 
-struct Input {
-    bytes: [u8; MAX_DATAGRAM + 1],
+struct Input<const CAPACITY: usize> {
+    bytes: [u8; CAPACITY],
     length: usize,
 }
 
-impl Input {
+impl<const CAPACITY: usize> Input<CAPACITY> {
     fn as_slice(&self) -> &[u8] {
         &self.bytes[..self.length]
     }
 }
 
-fn bounded_read(mut source: impl Read) -> io::Result<Input> {
+fn bounded_read<const CAPACITY: usize>(mut source: impl Read) -> io::Result<Input<CAPACITY>> {
     let mut input = Input {
-        bytes: [0; MAX_DATAGRAM + 1],
+        bytes: [0; CAPACITY],
         length: 0,
     };
     while input.length < input.bytes.len() {
@@ -92,7 +94,7 @@ fn bounded_read(mut source: impl Read) -> io::Result<Input> {
     Ok(input)
 }
 
-fn read_input(path: &Path) -> io::Result<Input> {
+fn read_input<const CAPACITY: usize>(path: &Path) -> io::Result<Input<CAPACITY>> {
     if path == Path::new("-") {
         return bounded_read(io::stdin().lock());
     }
@@ -154,7 +156,7 @@ enum Failure {
 
 fn run(args: VerifyArgs) -> Result<(), Failure> {
     let key = VerifierKey::from_bytes(&args.public_key).map_err(Failure::Rejected)?;
-    let bytes = read_input(&args.input).map_err(Failure::Input)?;
+    let bytes = read_input::<{ MAX_DATAGRAM + 1 }>(&args.input).map_err(Failure::Input)?;
     let verified = verify_frame(bytes.as_slice(), &key, None).map_err(Failure::Rejected)?;
     let mut stdout = io::stdout().lock();
     report(&mut stdout, &verified, args.show_body).map_err(Failure::Output)?;
@@ -162,7 +164,12 @@ fn run(args: VerifyArgs) -> Result<(), Failure> {
 }
 
 fn main() -> ExitCode {
-    match parse_args(std::env::args_os().skip(1)) {
+    let mut args = std::env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|arg| arg.to_str() == Some("score")) {
+        args.next();
+        return score_cli::main(args);
+    }
+    match parse_args(args) {
         Ok(None) => {
             println!("{USAGE}\n\n{HELP}");
             ExitCode::SUCCESS
@@ -192,7 +199,7 @@ mod tests {
     #[test]
     fn bounded_read_returns_one_sentinel_byte_and_leaves_the_rest() {
         let mut input = &[0; MAX_DATAGRAM + 9][..];
-        let bytes = bounded_read(&mut input).unwrap();
+        let bytes = bounded_read::<{ MAX_DATAGRAM + 1 }>(&mut input).unwrap();
         assert_eq!(bytes.as_slice().len(), MAX_DATAGRAM + 1);
         assert_eq!(input.len(), 8);
     }

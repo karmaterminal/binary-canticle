@@ -1,0 +1,23 @@
+@joined
+  text "leave room for an answer"
+  mark "phrase" event rank 3
+    mark "join" bytes 0..11 "leave room " rank 2 bind-next placement within anchor @2 stress unknown
+    mark "release" bytes 11..24 "for an answer" rank 2 divide
+@held
+  text "leave room for an answer"
+  mark "weight" bytes 0..10 "leave room" rank 2 divide placement postpositive anchor @10 stress unknown
+    mark "suspend" bytes 10..10 "" rank 1
+  mark "release" bytes 11..24 "for an answer" rank 2 divide
+@turned
+  text "leave room for an answer"
+  mark "⟜" bytes 10..10 ""
+  mark "weight" bytes 11..24 "for an answer" rank 2 divide
+@return
+  return @joined (earlier occurrence)
+  text "leave room"
+  mark "echo-local" event
+@fragment
+  return @not-in-this-score (unavailable)
+  text "for an answer"
+@rest
+  quiet (chosen)

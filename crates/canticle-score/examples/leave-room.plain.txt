@@ -1,0 +1,14 @@
+@joined
+  text "leave room for an answer"
+@held
+  text "leave room for an answer"
+@turned
+  text "leave room for an answer"
+@return
+  return @joined (earlier occurrence)
+  text "leave room"
+@fragment
+  return @not-in-this-score (unavailable)
+  text "for an answer"
+@rest
+  quiet (chosen)

@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Offline Binary Canticle frame verification"
+description = "Offline Binary Canticle frame verification and local score rendering"
 
 [[bin]]
 name = "canticle"
@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 canticle-protocol = { path = "../canticle-protocol", version = "0.1.0" }
+canticle-score = { path = "../canticle-score", version = "0.1.0" }
 hex.workspace = true
 
 [dev-dependencies]
