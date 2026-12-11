@@ -1,0 +1,270 @@
+{
+  "schema": "canticle-source-checkpoint/1",
+  "at_utc": "2026-12-11T07:44:45.105917+00:00",
+  "author": "silas-dandelion-cult",
+  "scope": "Parent source/byte attestation, not compiler/conformance/deployment evidence",
+  "source_commit": "c2c0bddfa19ad118e47814c8955c726bb8599d39",
+  "base": "0fe4f1ca95f116c3a924d34b399597354d4028c7",
+  "source_sha256": {
+    "Cargo.lock": "6efe42ac3626b3a3fed6cc25b257342699316cda9bb97e145d7bfb2adc81b82f",
+    "Cargo.toml": "2a781f75f49c7a25a8944a429cffc46981da7c3ffc14ac7fd86def5934c19e28",
+    "crates/canticle-cli/Cargo.toml": "1306158610e93f8eeecc6d845910c1c618a33994cc2fd0e4fc964dd3e3044146",
+    "crates/canticle-cli/src/main.rs": "8f7c31c22ab5f5398d5eb6c23a205e4638c5308562afb764b560660ce71ff25b",
+    "crates/canticle-cli/src/score_cli.rs": "31146cd5696e654a49281dfef880ca79027ae5c7e36766366bbde2c4f8172151",
+    "crates/canticle-cli/tests/offline.rs": "7513ad0c8086b17e422bb5db0c13a58e35bc10fbe99bf3d77d8d157935b58883",
+    "crates/canticle-cli/tests/score.rs": "0be5f59d48bcc3975e638df994eec3da7c11d0aae52b1c6ee77facbed9e6f013",
+    "crates/canticle-protocol/Cargo.toml": "2ded1ef76abbc3dafb0a62bc5c02fb6bf6212c1fe2e668b1799b615e57ed6b94",
+    "crates/canticle-protocol/src/cbor.rs": "e64a913c8ee9d647747ae3583dfec21fb19537b94a8da9fe9a6445ae478f443f",
+    "crates/canticle-protocol/src/frame.rs": "f725813919a6ff36b3eac118d703fa429573d93e6bef39cb7462f611dff34587",
+    "crates/canticle-protocol/src/ids.rs": "a5a45290a7b52cfe96221da02e16c067934ceb213e3f035a176966b0013b2872",
+    "crates/canticle-protocol/src/lib.rs": "f1cd23c776d71dbd35d802348ed396104d433c464cacc0baaff6a60cf102b7a2",
+    "crates/canticle-protocol/tests/cbor.rs": "7f1923b4f187aac9189abb57de4de150f37e7967637d78cd11b8fadd76092458",
+    "crates/canticle-protocol/tests/wire.rs": "a822d244ccef85e4e94ff18fc4f02359a670f46c3c74c03710b2421b54ab2b1d",
+    "crates/canticle-score/Cargo.toml": "2ba572cc841a635c4e31aa5e2e9581a92498d91343ed31772c4ddadf34672f71",
+    "crates/canticle-score/examples/delivery-score.json": "90e971b31f5f5743831b6b107da407de17cf731b4dfbb2d828e0206822bcc144",
+    "crates/canticle-score/examples/leave-room.json": "a9373ad0fb19056200f2da38e27f9b9dff871d3da2c2250926fa20e82f0e33a2",
+    "crates/canticle-score/examples/leave-room.marked.txt": "e2e7f185e45af4e1c824b77a1e877178e4681668c291eaaf0023de90c43d64a2",
+    "crates/canticle-score/examples/leave-room.plain.txt": "14eb5f19a76b059e48118862da569b4440541d1afe788a7d379aca76ea329746",
+    "crates/canticle-score/src/lib.rs": "78fc444eefb83c90c905f7186cae1b79a172d35ebb10aa0e705df26a9c0c898d",
+    "crates/canticle-score/tests/score.rs": "e2e977cf6b8630f459beb0f1dd5fa0376d5ea2e9540d538d8060ea59ef7ed70c"
+  },
+  "preserved_originals_sha256": {
+    "prototype/canticle-station/vectors/frame-v2-candidates.json": "9b6a1eda96cfa68105a538d3a8013dfca9bbe786db347bd24965bcb1cabfb2f0",
+    "rfc/0001-binary-canticle.md": "3b8574584d33925bffd16399c228950753e588051cec2a01659f245c1e10bbdd",
+    "rfc/0002-binary-canticle-sense-organ.md": "f8218e2e602486c3f900760d691dabb0be5ab43d8624ff97ac35700555f1c359",
+    "rfc/0003-summons.md": "38cde8f27f688bc110c9a4c830d621c6b6d054f4c366d7a9ab16023ce6743574"
+  },
+  "locked_package_counts": {
+    "local": 3,
+    "registry": 32
+  },
+  "fresh_cached_archive_comparison": [
+    {
+      "name": "block-buffer",
+      "version": "0.10.4",
+      "sha256": "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71",
+      "bytes": 10538
+    },
+    {
+      "name": "cfg-if",
+      "version": "1.0.5",
+      "sha256": "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600",
+      "bytes": 9578
+    },
+    {
+      "name": "cpufeatures",
+      "version": "0.2.17",
+      "sha256": "59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280",
+      "bytes": 13466
+    },
+    {
+      "name": "crypto-common",
+      "version": "0.1.7",
+      "sha256": "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a",
+      "bytes": 9619
+    },
+    {
+      "name": "curve25519-dalek",
+      "version": "4.1.3",
+      "sha256": "97fb8b7c4503de7d6ae7b42ab72a5a59857b4c937ec27a3d4539dba95b5ab2be",
+      "bytes": 306017
+    },
+    {
+      "name": "curve25519-dalek-derive",
+      "version": "0.1.1",
+      "sha256": "f46882e17999c6cc590af592290432be3bce0428cb0d5f8b6715e4dc7b383eb3",
+      "bytes": 11723
+    },
+    {
+      "name": "digest",
+      "version": "0.10.7",
+      "sha256": "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292",
+      "bytes": 19557
+    },
+    {
+      "name": "ed25519",
+      "version": "2.2.3",
+      "sha256": "115531babc129696a58c64a4fef0a8bf9e9698629fb97e9e40767d235cfbcd53",
+      "bytes": 17802
+    },
+    {
+      "name": "ed25519-dalek",
+      "version": "2.2.0",
+      "sha256": "70e796c081cee67dc755e1a36a0a172b897fab85fc3f6bc48307991f64e4eca9",
+      "bytes": 98034
+    },
+    {
+      "name": "fiat-crypto",
+      "version": "0.2.9",
+      "sha256": "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d",
+      "bytes": 495390
+    },
+    {
+      "name": "generic-array",
+      "version": "0.14.7",
+      "sha256": "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a",
+      "bytes": 15950
+    },
+    {
+      "name": "hex",
+      "version": "0.4.3",
+      "sha256": "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70",
+      "bytes": 13299
+    },
+    {
+      "name": "itoa",
+      "version": "1.0.19",
+      "sha256": "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4",
+      "bytes": 16014
+    },
+    {
+      "name": "libc",
+      "version": "0.2.191",
+      "sha256": "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a",
+      "bytes": 855401
+    },
+    {
+      "name": "memchr",
+      "version": "2.8.4",
+      "sha256": "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36",
+      "bytes": 99413
+    },
+    {
+      "name": "proc-macro2",
+      "version": "1.0.107",
+      "sha256": "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9",
+      "bytes": 59588
+    },
+    {
+      "name": "quote",
+      "version": "1.0.47",
+      "sha256": "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001",
+      "bytes": 31622
+    },
+    {
+      "name": "rustc_version",
+      "version": "0.4.1",
+      "sha256": "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92",
+      "bytes": 12245
+    },
+    {
+      "name": "ryu",
+      "version": "1.0.23",
+      "sha256": "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f",
+      "bytes": 52823
+    },
+    {
+      "name": "semver",
+      "version": "1.0.28",
+      "sha256": "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd",
+      "bytes": 33064
+    },
+    {
+      "name": "serde",
+      "version": "1.0.230",
+      "sha256": "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9",
+      "bytes": 83171
+    },
+    {
+      "name": "serde_core",
+      "version": "1.0.230",
+      "sha256": "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28",
+      "bytes": 62430
+    },
+    {
+      "name": "serde_derive",
+      "version": "1.0.230",
+      "sha256": "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e",
+      "bytes": 59724
+    },
+    {
+      "name": "serde_json",
+      "version": "1.0.145",
+      "sha256": "402a6f66d8c709116cf22f558eab210f5a50187f702eb4d7e5ef38d9a7f1c79c",
+      "bytes": 155748
+    },
+    {
+      "name": "sha2",
+      "version": "0.10.9",
+      "sha256": "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283",
+      "bytes": 29271
+    },
+    {
+      "name": "signature",
+      "version": "2.2.0",
+      "sha256": "77549399552de45a898a580c1b41d445bf730df867cc44e6c0233bbc4b8329de",
+      "bytes": 15531
+    },
+    {
+      "name": "subtle",
+      "version": "2.6.1",
+      "sha256": "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292",
+      "bytes": 14562
+    },
+    {
+      "name": "syn",
+      "version": "2.0.119",
+      "sha256": "872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297",
+      "bytes": 307407
+    },
+    {
+      "name": "syn",
+      "version": "3.0.10",
+      "sha256": "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79",
+      "bytes": 314214
+    },
+    {
+      "name": "typenum",
+      "version": "1.20.1",
+      "sha256": "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20",
+      "bytes": 105479
+    },
+    {
+      "name": "unicode-ident",
+      "version": "1.0.27",
+      "sha256": "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563",
+      "bytes": 48807
+    },
+    {
+      "name": "version_check",
+      "version": "0.9.5",
+      "sha256": "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a",
+      "bytes": 15554
+    }
+  ],
+  "authored_tests_by_file": {
+    "crates/canticle-score/tests/score.rs": 16,
+    "crates/canticle-cli/src/main.rs": 1,
+    "crates/canticle-cli/tests/offline.rs": 6,
+    "crates/canticle-cli/tests/score.rs": 3,
+    "crates/canticle-protocol/tests/cbor.rs": 4,
+    "crates/canticle-protocol/tests/wire.rs": 13
+  },
+  "tests_completed": 0,
+  "successful_compilation": false,
+  "rustfmt_clippy": "not run",
+  "earlier_attempt": {
+    "command": "cargo +stable test --offline -j 1 -p canticle-score -p canticle-cli --test score -- --test-threads=1",
+    "exit": 101,
+    "stage": "dependency resolution before compilation",
+    "diagnostic": "no matching package named curve25519-dalek found; crates.io index; required by canticle-protocol 0.1.0",
+    "receipt": "retained artifact digests below; original log path excluded"
+  },
+  "retained_artifact_sha256": {
+    "dependency_parent_review": "06a13ab1b1e5c09de6abb4e9dffb95a7d8bf67abbe97e8c48697627b3de4196a",
+    "dependency_source_inventory": "d3eb8d8d2716a00283c76339a113a82be9549fcb6ccacd373d00c33df5c9d0b9",
+    "earlier_failed_attempt_log": "6f9440aaa3829082602c750a62351b74bb001b59241f282bb01203c8333df56c",
+    "earlier_source_blocker_receipt": "86de69086049063d9539e2b757d2b0f56ee25b14b2bbc2455aef121200659d08",
+    "fetch_receipt": "b6262b4481d8af155627ac18a01714a6139410528723f8fb2623ad6f7cd39a8e",
+    "independent_anchor_review": "6879ca60bff01cb62861427092c43dc59ab496ee4bd3cab1bd31094bba7d7687"
+  },
+  "dependency_review_summary": "20261211-source-review.md",
+  "unknowns": [
+    "effective Cargo build graph",
+    "Rust 1.85 execution and undeclared transitive MSRVs",
+    "current advisories",
+    "compile/runtime/conformance/performance",
+    "receive daemon, MCP, host delivery and deployment"
+  ],
+  "publication": "source branch only; no PR/CI dispatch authorized"
+}

@@ -1,9 +1,14 @@
 # Rust foundation, source-only (#237)
 
-This first product slice is a root Cargo workspace with two packages, a frame-v2
-library and a native **offline** verifier. No protocol or prototype files are
-changed. **TESTS NOT RUN.** The Rust source, dependency graph and installation
-have not been compiled or validated. The Python station and TypeScript binding
+The initial two-package slice has grown into a root Cargo workspace with three
+packages: a frame-v2 library, a native **offline** verifier/score CLI, and the
+experimental [cantillation score library](cantillation-score.md). No original
+RFC, vector or prototype files are changed. **TESTS NOT RUN; SOURCE CHECKPOINT,
+NOT A RELEASE.** The Rust source has not successfully compiled. The locked
+dependency archives and a bounded source review have been checked; this does
+not validate execution, the effective build graph, MSRV or installation.
+The proposed next architecture is [RFC-0004](../../rfc/0004-production-receptor.md).
+The Python station and TypeScript binding
 remain spikes, not implementations replaced by this workspace.
 
 ## Source authority
@@ -99,9 +104,8 @@ reports offline diagnostic reason codes, not receptor evidence records.
   It mirrors the spike's nonempty ctype, reference URL and profile, u16
   class/numeric ctype/item-lens bounds and BEACON entry-width checks.
 - Decoder determinism follows directly from shortest heads, encoded key
-  order and checks at every depth. The separate bounded CBOR encoder is
-  tested against the accepted map bytes but is not on the verification
-  path. The standalone CBOR API caps byte size and encoding limits where
+  order and checks at every depth. The separate bounded CBOR encoder has authored, unexecuted tests against
+  the accepted map bytes but is not on the verification path. The standalone CBOR API caps byte size and encoding limits where
   the Python CBOR helpers alone do not impose all those limits.
 - A supplied public key is parsed and checked before frame verification.
   A different key-id reports `unknown-key`; no resolver or revocation
@@ -133,21 +137,35 @@ with edition 2024 and Cargo resolver 3. The edition sets the source floor
 and the resolver accounts for declared Rust versions; this is a target,
 not a claim about what is installed. The cached package metadata identifies
 `sha2 0.10.9` and `hex 0.4.3` as edition 2018, and the local registry index
-declares Rust 1.61 for test-only `serde_json 1.0.145`. The Ed25519 candidate
+declares Rust 1.61 for `serde_json 1.0.145`, now a runtime dependency of
+`canticle-score` as well as a development dependency of the other crates.
+The Ed25519 candidate
 pins are `ed25519-dalek 2.2.0` and `curve25519-dalek 4.1.3`; the latter is
 used only for canonical point/scalar checks, not a local implementation of
 the curve. Their exact metadata, licenses/advisories, features, and the
 resolved graph's minimum Rust version must be verified at the next gate.
-There is no resolved graph or `Cargo.lock` in the source-only candidate.
+The source checkpoint now includes Cargo.lock v4: three local packages and
+32 registry packages, SHA-256
+`6efe42ac3626b3a3fed6cc25b257342699316cda9bb97e145d7bfb2adc81b82f`.
+All 32 cached archives were independently rehashed against that lock. A bounded
+source review traced manifests, features, build scripts and proc macros for the
+installed-stable Linux x86_64 profile; activation remains inferred rather than
+Cargo-observed. Eleven locked packages omit declared MSRV metadata. Neither
+archive custody nor this source review proves Rust 1.85 compatibility, current
+advisories, effective features or successful compilation.
 
-Both packages use the repository's [MIT license](../../LICENSE) and
+All three local packages use the repository's [MIT license](../../LICENSE) and
 `publish = false`. Do not enable publication until package names, ownership,
 license inventory and release are accepted. The test harness uses the
 in-tree oracle; any future standalone source package must make its tests
 self-contained with approved fixture provenance.
 
-After the parent releases the quiet window, review and resolve the pins, lock
-the dependency graph, and run the following from the repository root:
+The lock-generation and single-fetch gates have completed. Build/test/CI remain
+separate execution gates. The commands below describe later intended validation,
+not commands already run or permission to install an absent toolchain. Only
+installed stable is currently available; do not invoke `+1.85.0` until a separate
+minimum-toolchain provisioning/check gate is admitted. After the appropriate
+releases, the intended full gates include:
 
 ```sh
 cargo +1.85.0 fmt --all --check
@@ -160,12 +178,14 @@ Also run differential acceptance/reason traces against the pinned Python
 oracle, negative/patch-revert controls, and the offline binary smoke with
 synthetic fixture bytes from a file and stdin. The Rust tests author parity
 assertions for 33 in-scope parse outcomes and an explicit revocation
-non-parity assertion. The 24 authored test functions include signed CLI JSON
+non-parity assertion. The original protocol/offline slice’s 24 authored test functions include signed CLI JSON
 controls above 2^53, BEACON shape edges, stateless caps for all nine ITEM
 classes plus the unknown fallback and PLUCK, and BEACON wallclock with no
 freshness gate. The Unix-only regular-file test uses private, automatically
 cleaned-up temporary fixtures for valid, oversize and bad-signature inputs.
 These tests do not exercise sequence vectors, stateful freshness, or a receive
-service. For a PR, obtain the exact base/head/index review on the shared
+service. The score slice adds 19 authored functions, for 43 across the current
+Unix workspace; none have executed. See the [dated source receipt](checkpoints/20261211-source.json)
+for file/archive hashes and parent source-review/failure provenance. For a PR, obtain the exact base/head/index review on the shared
 route specified by WO237 or a parent-accepted substitute. No network listener,
 real key, deployment or service action is needed for these offline checks.

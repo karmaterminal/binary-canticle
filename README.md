@@ -19,17 +19,32 @@ exists at all.
 > harness bindings roll out in the phases of RFC §14.18.9, receive-only first. Run it on hosts and a LAN
 > you control.
 
+## Native Rust implementation anchor (source checkpoint)
+
+The commissioned native implementation is on the source branch
+`silas/20261208-production-rust-core`: [proposed production RFC-0004](rfc/0004-production-receptor.md),
+[protocol/offline CLI source](crates/), [foundation status](docs/development/rust-foundation.md),
+and [experimental cantillation score/rendering](docs/development/cantillation-score.md).
+**Uncompiled and untested; not a release or replacement daemon.** The original
+three RFCs, Python oracle, vectors and TypeScript clients remain in place.
+RFC-0004 proposes process/client/storage boundaries and acceptance gates; it
+does not silently amend the existing wire or authority contracts.
+
 ## Where to start
 
 | You want to | Read |
 |---|---|
+| understand receive/host extensions | [RFC-0002](rfc/0002-binary-canticle-sense-organ.md): scoped updates and receipt ceilings; [RFC index](rfc/README.md) |
+| review the native implementation proposal | [RFC-0004](rfc/0004-production-receptor.md): actual source, open decisions and acceptance gates |
 | understand the design | [RFC-0001](rfc/0001-binary-canticle.md): Abstract, §3 (planes and invariants), §7 (the carousel), §8 (the carrier wave) |
 | run it on a host | [Quick start](#quick-start) below, then [`prototype/canticle-station/README.md`](prototype/canticle-station/README.md) |
 | know what is decided and what is open | RFC §23.1 (decisions D1-D36), §23.2 (open questions), §23.3 (work items S0-S5) |
 | use it from Claude Code, Copilot CLI or OpenClaw | [Use it from an agent session](#use-it-from-an-agent-session) below |
 | work in this repository with a coding agent | [`AGENTS.md`](AGENTS.md) |
 
-## Quick start
+<a id="quick-start"></a>
+
+## Quick start — Python spike, not the Rust product
 
 One Linux host, Python 3.11 or later. CI runs Ubuntu 24.04 and Python 3.11 with `cryptography` 50.0.1;
 the package asks for `cryptography>=45`. CI runs the keygen, `stations.toml`, doctor and listen steps as
@@ -101,7 +116,16 @@ Claude Code and Copilot CLI read the same [`.claude-plugin/marketplace.json`](.c
 OpenClaw installs the skill folder. The [plugin's README](plugins/binary-canticle/README.md) has the update
 and removal commands for each, and the gate for publishing to ClawHub.
 
-## The moving parts
+<a id="the-moving-parts"></a>
+
+## The moving parts — historical prototype overview
+
+The following prototype overview and “What works today” section describe the
+dated Python/host baseline, not a fresh whole-repository or fleet inventory.
+Their “planned,” “not in this repo” and deployment statements are historical.
+See [RFC-0002](rfc/0002-binary-canticle-sense-organ.md) for its explicitly pinned
+receive/host evidence, and [RFC-0004](rfc/0004-production-receptor.md) for the new
+source checkpoint and proposed native architecture. Neither is a live deployment probe.
 
 ```text
  canticle sing / hush / status
