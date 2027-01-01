@@ -10,12 +10,18 @@ This remains a slice, not full §14.18 parity: consumed OC-0 outcomes durably ta
 
 An OpenClaw plugin that binds one prince to the canticle host daemon and keeps two durable projections #97 asks
 for: an **inbound heard journal** with a separate **current view** of what is on air, and an **outbound aging
-table** of what the prince asked its own station to sing. Sessions read and act through six small tools; nothing
+table** of what the prince asked its own station to sing. Sessions read and act through eight small tools; nothing
 reaches a session unless the session asks.
 
-It is a spike like [`../canticle-station/`](../canticle-station/): no release, published nowhere (no npm, no
-ClawHub, #88), and installed on no seat. This pull request arms nothing. The live, opt-in seat receipt in #97's
-acceptance list is for the princes ([Trying it on a seat](#trying-it-on-a-seat)).
+It is a spike like [`../canticle-station/`](../canticle-station/): no release, and published nowhere (no npm,
+no ClawHub, #88). Nothing in this directory installs or arms it. Which seats run it is not tracked here. The last
+records are #161's read-only inventories of 2026-11-22 and one measurement: 🌊's inventory found the older
+six-tool `openclaw-canticle` 0.1.0 installed and connected on ronan, reading only on request, with publishing
+off; 🌻's found no canticle status tool in elliott's tool catalog, which does not prove it absent; and the
+measurement on ronan ([`reports/measurement/2026-11-26-radio-four-quantities/`](../../reports/measurement/2026-11-26-radio-four-quantities/REPORT.md))
+found three of its tools on the gateway's `tools.alsoAllow`. For any other seat, or since then, treat it as
+unknown until the seat's owner reads it back. The live, opt-in seat receipt in #97's acceptance list is for the
+princes ([Trying it on a seat](#trying-it-on-a-seat)).
 
 | | |
 |---|---|

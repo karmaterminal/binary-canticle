@@ -285,7 +285,8 @@ canticle sing --control ./watch.sock --stream distress --scope fleet --keep-on-a
 - **OpenClaw.** Call `canticle sing` from an exec tool. On a host where `canticle daemon` owns the port, hear
   with `canticle tap` from the same tool (below); `canticle listen` cannot bind there. A spike of the P1 plugin,
   which reads the daemon itself and keeps a heard journal, is in [`../openclaw-canticle/`](../openclaw-canticle/)
-  (#97); no seat runs it.
+  (#97); which seats run it is not tracked here (its README cites the last inventory and
+  measurement, #161).
 
 Do not pipe heard text straight into a session. RFC-0001 §14 and §16 require a banner outside the external-content wrapper, taint after hearing, and receiver-local wake policy. That landing layer is work item S3.
 
