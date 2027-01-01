@@ -20,6 +20,33 @@ async def wait_dead(child):
             await asyncio.sleep(.01)
 
 
+async def wait_stopped(child):
+    """SIGSTOP the child. Stop delivery is asynchronous; waitpid WUNTRACED proves the stop."""
+    os.kill(child.pid, signal.SIGSTOP)
+    async with asyncio.timeout(1):
+        while True:
+            pid, status = os.waitpid(child.pid, os.WNOHANG | os.WUNTRACED)
+            if pid and os.WIFSTOPPED(status):
+                return
+            await asyncio.sleep(.01)
+
+
+def term_bound_for(fixture, role, seconds, before_reap=None):
+    """Give one child a TERM bound of its own: ``seconds`` while ``role`` alone is reaped. Every other child keeps the
+    fixture's TERM_SECONDS, so a short bound meant for one child cannot KILL another that is only slow to exit
+    (bc#232). ``before_reap(role)``, if given, runs just before each child's reap."""
+    reap = fixture._reap_child
+
+    async def reap_with_bound(r, errors):
+        if before_reap is not None:
+            before_reap(r)
+        if r != role:
+            return await reap(r, errors)
+        with patch("fixtures.processes.TERM_SECONDS", seconds):
+            return await reap(r, errors)
+    return patch.object(fixture, "_reap_child", side_effect=reap_with_bound)
+
+
 @unittest.skipUnless(sys.platform == "linux", "production sockets and SIGTERM fixture require Linux")
 class ProcessFixtureTest(unittest.IsolatedAsyncioTestCase):
     def assert_resources_removed(self, fixture):
@@ -177,26 +204,62 @@ class ProcessFixtureTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(f.cleanup["processes"]["daemon"]["ready"])
 
     async def test_stopped_child_requires_kill_is_reaped_and_reports_failure(self):
+        # Only the stopped station gets the 50 ms TERM bound. The daemon keeps the fixture's own: under CPU load its
+        # clean exit can take longer than 50 ms, and a shared bound KILLed it (bc#232).
         f = ProcessFixture(Bounds(items=1))
         await f.__aenter__()
         try:
-            os.kill(f.children["station"].pid, signal.SIGSTOP)
-            # Stop delivery is asynchronous; waitpid WUNTRACED proves the stop.
-            async with asyncio.timeout(1):
-                while True:
-                    pid, status = os.waitpid(f.children["station"].pid,
-                                            os.WNOHANG | os.WUNTRACED)
-                    if pid and os.WIFSTOPPED(status):
-                        break
-                    await asyncio.sleep(.01)
-            with patch("fixtures.processes.TERM_SECONDS", .05):
+            await wait_stopped(f.children["station"])
+            with term_bound_for(f, "station", .05):
                 await f.close()
         finally:
             await f.close()
         self.assert_resources_removed(f)
         self.assertFalse(f.cleanup["ok"], f.cleanup)
-        self.assertTrue(f.cleanup["processes"]["station"]["kill_sent"])
-        self.assertEqual(f.cleanup["processes"]["daemon"]["exit_code"], 0)
+        station, daemon = f.cleanup["processes"]["station"], f.cleanup["processes"]["daemon"]
+        self.assertTrue(station["term_sent"] and station["kill_sent"], station)
+        self.assertEqual(station["exit_code"], -signal.SIGKILL)
+        self.assertIn("station child required KILL", f.cleanup["errors"])
+        self.assertTrue(daemon["term_sent"], daemon)
+        self.assertFalse(daemon["kill_sent"], daemon)
+        self.assertEqual(daemon["exit_code"], 0)
+
+    async def test_the_stopped_station_bound_does_not_reach_a_slow_daemon(self):
+        # bc#232's cause, made deterministic: the daemon acts on its TERM only 0.5 s after it is sent (stopped until
+        # then, as a loaded runner can delay it). With the station's 50 ms bound applied to the daemon too, as before,
+        # this KILLs the daemon; with the bound given to the station alone, the daemon exits 0.
+        f = ProcessFixture(Bounds(items=1))
+        await f.__aenter__()
+        daemon = f.children["daemon"]
+        resume = []
+
+        def resume_daemon():
+            try:
+                if daemon.is_alive():
+                    os.kill(daemon.pid, signal.SIGCONT)
+            except ValueError:   # already reaped and its handle closed: nothing to resume
+                pass
+
+        def hold_daemon_after_term(role):
+            if role == "daemon":
+                resume.append(asyncio.get_running_loop().call_later(.5, resume_daemon))
+        try:
+            await wait_stopped(f.children["station"])
+            await wait_stopped(daemon)
+            with term_bound_for(f, "station", .05, before_reap=hold_daemon_after_term):
+                await f.close()
+        finally:
+            for handle in resume:
+                handle.cancel()
+            await f.close()
+        self.assert_resources_removed(f)
+        self.assertEqual(len(resume), 1)
+        receipts = f.cleanup["processes"]
+        self.assertTrue(receipts["station"]["kill_sent"])
+        self.assertEqual(receipts["station"]["exit_code"], -signal.SIGKILL)
+        self.assertFalse(receipts["daemon"]["kill_sent"], receipts["daemon"])
+        self.assertEqual(receipts["daemon"]["exit_code"], 0)
+        self.assertEqual(f.cleanup["errors"], ["station child exit nonzero: -9", "station child required KILL"])
 
 
 if __name__ == "__main__":
