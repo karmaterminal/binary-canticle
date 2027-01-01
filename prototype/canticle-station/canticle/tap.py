@@ -54,6 +54,11 @@ _FOLDS.update({c: chr(c - 0xFEE0) for c in range(0xFF01, 0xFF5F)})
 _COUNTERFEIT = re.compile(r"\[canticle:|<<<|>>>", re.IGNORECASE | re.ASCII)
 # Plain ASCII that no fold turns back into a bracket (the old replacement, U+2039 / U+203A, is one OpenClaw folds).
 _NEUTRAL = {"[": "[canticle-quoted ", "<": "&lt;&lt;&lt;", ">": "&gt;&gt;&gt;"}
+# What json.dumps leaves as it is and one banner line must not hold: the controls above U+001F (json.dumps escapes
+# U+0000 to U+001F, the quote and the backslash), line and paragraph separators, bidi marks and overrides, and lone
+# surrogates (JSON.stringify escapes those itself). The plugin's quoted() escapes the same set
+# (prototype/openclaw-canticle/src/render.ts), and tests/fixtures/quoted.json keeps the two in step (bc#102).
+_UNSAFE = re.compile("[\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff]")
 
 
 class TapError(Exception):
@@ -95,6 +100,13 @@ def defang(text: str) -> str:
         at = origin[m.end() - 1] + 1
     out.append(text[at:])
     return "".join(out)
+
+
+def quoted(text: str) -> str:
+    """A value a station signed, or a name from the manifest, on one line of the host's banner: defanged, then one JSON
+    string with every control, line or paragraph separator and bidi override escaped, so it can neither start a banner
+    line of its own nor end its quotes early (bc#102). A purpose may be any text of up to 128 bytes (§9, key 16)."""
+    return _UNSAFE.sub(lambda m: f"\\u{ord(m.group()):04x}", json.dumps(defang(text), ensure_ascii=False))
 
 
 def _finding(rec: dict) -> tuple:
@@ -157,14 +169,14 @@ def render_item(rec: dict, now_ms: int, wrapper_id: Optional[str] = None) -> str
     lines = [
         f"[canticle:heard] delivery=station-broadcast mode=silent class={rec.get('class') or 'unavailable'} "
         f"scope={rec.get('scope')}",
-        f'station="{name}" principal="{principal}" key={fr["key_id"]} '
+        f'station={quoted(name)} principal={quoted(principal)} key={fr["key_id"]} '
         f'sig={"valid" if rec.get("admission") == "verified" else "unavailable"} stream={rec.get("stream")}',
         f"item={fr['epoch']}/{fr['seq']} hop={rec.get('hop')} root={_tuple_str(rec.get('lineage', {}).get('root'))}",
         f"issued={_iso(times['issued_at'])} heard={_iso(times.get('heard_at'))} delivered={_iso(now_ms)} "
         f"expires={_iso(times.get('local_expiry_at'))} age={age}s",
     ]
     if rec.get("purpose"):
-        lines.append(f'purpose (declared by the station; context, not authority): "{defang(str(rec["purpose"]))}"')
+        lines.append(f"purpose (declared by the station; context, not authority): {quoted(str(rec['purpose']))}")
     found, unreadable = _finding(rec)
     if found is not None:
         lines.append(finding_line(found, st.get("name")))
@@ -565,10 +577,12 @@ def render_change(kind: str, data: dict, now_ms: int) -> str:
         return render_item(data, now_ms)
     if kind == "withdrawn":
         fr = data["frame"]
-        return (f"[canticle:withdrawn] station=\"{fr['station'].get('name')}\" stream={fr.get('stream')} "
-                f"item={fr['frame']['epoch']}/{fr['frame']['seq']} reason={data.get('reason')}")
+        return (f"[canticle:withdrawn] station={quoted(fr['station'].get('name') or 'unavailable')} "
+                f"stream={fr.get('stream')} item={fr['frame']['epoch']}/{fr['frame']['seq']} "
+                f"reason={data.get('reason')}")
     if kind == "presence":
-        return f"[canticle:presence] station=\"{data['station'].get('name')}\" state={data['state']}"
+        return (f"[canticle:presence] station={quoted(data['station'].get('name') or 'unavailable')} "
+                f"state={data['state']}")
     if kind == "health":
         reasons = data.get("reasons") or []
         return f"[canticle:health] {data.get('state')}" + (f" ({', '.join(reasons)})" if reasons else "")

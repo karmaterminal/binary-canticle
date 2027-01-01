@@ -1002,8 +1002,13 @@ stream as a binding must (*Joining a run*), and prints:
   host-authored and outside the wrapper; `[canticle:` prefixes and `<<<` / `>>>` in the payload are defanged
   first, so heard text can counterfeit neither. Matching runs on a copy folded as OpenClaw folds marker text
   (look-alike and fullwidth brackets, zero-width characters), and a triple bracket becomes `&lt;&lt;&lt;` /
-  `&gt;&gt;&gt;` (#106). A body by reference is named, never fetched. A finding gets one more banner line
-  ([Findings](#findings-fp-1-112)).
+  `&gt;&gt;&gt;` (#106). The station's declared `purpose` (any text it signed, up to 128 bytes) and the station
+  and principal names each print on the banner as one JSON string, defanged first and with every control
+  character, line or paragraph separator and bidirectional mark or override escaped, so none can start a banner
+  line of its own or end its quotes early; a missing name prints as `"unavailable"` (#102). The withdrawn and
+  presence lines quote the station name the same way. The OpenClaw plugin spike quotes alike, and
+  `tests/fixtures/quoted.json` holds both to it. A body by reference is named, never fetched. A finding gets one
+  more banner line ([Findings](#findings-fp-1-112)).
 
 `--json` applies the same landing rules: `body.text`, `purpose` and `body_ref.url` are defanged, and each item
 carries `untrusted: true`, the §14.13 notice and `sig` (from the record's admission). `--unsafe-raw` (with
@@ -1167,7 +1172,9 @@ CI (`.github/workflows/tests.yml`, job `station-tests`) runs the same suite from
   - the view: bootstrap, snapshot and live changes, tuning, local expiry, a live `rec_seq` gap after the
     watermark as `records_lost`, a truncated snapshot, malformed streams refused;
   - the landing: the banner outside the wrapper, the payload defanged, `sig` from the admission, `--json`
-    defanged and marked untrusted unless `--unsafe-raw`;
+    defanged and marked untrusted unless `--unsafe-raw`; a purpose that tries to add banner lines staying on its
+    own line, station and principal names quoted the same way, and `quoted.json`'s cases, shared with the
+    OpenClaw plugin spike (#102);
   - `--metadata-only`: identity, timing, admission and the verdict only, a verified item eligible and any other
     admission `ineligible: signature`, one-shot and followed (withdrawn and health built field by field), through
     the daemon too; a metadata view refuses record v1 and a hello without `metadata_only`; refused without

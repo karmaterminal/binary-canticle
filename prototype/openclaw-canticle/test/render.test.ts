@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { type HeardFrame, heardFrameOf } from "../src/records.ts";
-import { defang, renderFrame } from "../src/render.ts";
+import { defang, quoted, renderFrame } from "../src/render.ts";
 import { KEY_CAEL, frameFields } from "./helpers.ts";
 
 const LEFT = [0x3c, 0xff1c, 0x2329, 0x3008, 0x2039, 0x27e8, 0xfe64, 0x00ab, 0x300a, 0x27ea, 0x27ec, 0x27ee, 0x276c, 0x276e, 0x02c2];
@@ -91,5 +91,23 @@ test("the shared defang fixture (bc#106): every case defangs as listed, and its 
     const seen = openclawMarkers(shown);
     assert.deepEqual(seen, ['<<<EXTERNAL_UNTRUSTED_CONTENT id="w1">>>', '<<<END_EXTERNAL_UNTRUSTED_CONTENT id="w1">>>'], c.why);
     assert.ok(shown.includes(`\n---\n${c.out}\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="w1">>>`), c.why); // kept, as data
+  }
+});
+
+test("the shared quoting fixture (bc#102): every value quotes as listed, on the purpose line canticle tap prints too", () => {
+  // The same cases drive canticle tap's quoted (prototype/canticle-station/tests/test_tap.py).
+  const path = join(import.meta.dirname, "..", "..", "canticle-station", "tests", "fixtures", "quoted.json");
+  const fx = JSON.parse(readFileSync(path, "utf8")) as { cases: { in: string; out: string; why: string }[] };
+  assert.equal(fx.cases.length, 17);
+  for (const c of fx.cases) {
+    assert.equal(quoted(c.in), c.out, c.why);
+    if (c.in === "") {
+      continue; // no purpose line for an empty purpose
+    }
+    const f = heardFrameOf(frameFields({ station: "cael", key_id: KEY_CAEL, stream: "chatter", seq: 1, issued_at: 0, purpose: c.in })) as HeardFrame;
+    const shown = renderFrame(f, 1, { wrapperId: "w1" }).split("\n");
+    const banner = shown.slice(0, shown.indexOf('<<<EXTERNAL_UNTRUSTED_CONTENT id="w1">>>'));
+    assert.equal(banner[4], `purpose (declared by the station; context, not authority): ${c.out}`, c.why);
+    assert.equal(banner.length, 6, c.why); // four lines above it, the notice below it
   }
 });

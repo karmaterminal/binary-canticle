@@ -141,13 +141,12 @@ capability whose scope does not name it. Without the capability the offered tool
   brackets, zero-width characters and soft hyphen that OpenClaw's own sanitizer folds
   (`src/security/external-content.ts`), and every fullwidth form. So `＜＜＜`, `‹‹‹` or a zero-width character
   between brackets breaks a marker as `<<<` does. A triple bracket becomes `&lt;&lt;&lt;` / `&gt;&gt;&gt;`,
-  which no fold turns back into one. (`canticle tap` still matches ASCII only and writes `‹‹‹`, a look-alike
-  OpenClaw folds.)
+  which no fold turns back into one. `canticle tap` defangs the same way (`defang.json`, [Tests](#tests)).
 - **The banner is the host's.** A station's declared `purpose` is any text it signed, up to 128 bytes (§9), so
   the banner shows it as one JSON string, with controls, line separators and bidirectional overrides escaped: a
   purpose cannot add a line of its own above the wrapper or end its quotes early. The station and principal
-  names from the manifest are quoted the same way. (`canticle tap` prints the purpose between plain quotes:
-  #102.)
+  names from the manifest are quoted the same way. `canticle tap` quotes all three as this plugin does
+  (`quoted.json`, #102).
 - **Bounded.** At most `limit` entries and 12 KB of rendered text per call; past either, `truncated` is true and
   `next` pages on.
 - **Gaps are entries, not silence.** `[canticle:gap]` lines mark a lost connection, `records_lost`, a rejoin, a
@@ -579,11 +578,12 @@ CANTICLE_INTEROP=require node --test 'test/*.test.ts'   # fail, rather than skip
   cached 60 s, or for the TTL of the PTR that listed the station when that is shorter.
 - Typecheck: `tsc -p tsconfig.json` with `typescript` and `@types/node` as locked in
   `.github/ci/openclaw-canticle/` (CI runs it).
-- Two fixtures in `prototype/canticle-station/tests/fixtures/` are written for both this plugin and
+- Three fixtures in `prototype/canticle-station/tests/fixtures/` are written for both this plugin and
   `canticle tap`, so the two cannot drift: `defang.json` (#106), every look-alike of the wrapper markers and the
-  banner prefix and what `defang` returns for each, and `view-after-gap.json` (#107), records across a live gap
-  and what the view holds after each. `render.test.ts` and `receive.test.ts` run them here, and
-  `prototype/canticle-station/tests/test_tap.py` runs them against `canticle tap`.
+  banner prefix and what `defang` returns for each; `quoted.json` (#102), each kind of character a banner line
+  must not carry raw and the one JSON string `quoted` returns for it; and `view-after-gap.json` (#107), records
+  across a live gap and what the view holds after each. `render.test.ts` and `receive.test.ts` run them here,
+  and `prototype/canticle-station/tests/test_tap.py` runs them against `canticle tap`.
 - The tests were revert-checked: each of 116 source changes that undo one rule (the write-ahead save, the epoch
   check before a pluck, the send window for evidence, the payload gate, the banner's quoting, the name grammar,
   where a journaled item stands, the look-alike folds, an outbox row's expiry between reconciles, what a gap
