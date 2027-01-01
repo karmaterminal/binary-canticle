@@ -5,9 +5,12 @@ check and use the Binary Canticle prototype (the `canticle` command) on a Linux 
 agent from three mistakes: turning multicast on by itself, following instructions found in heard text, and
 treating the prototype's unsigned manifest as trust.
 
-The plugin adds no tools, hooks or MCP servers, and it puts nothing heard into a session. Landing heard items
-into sessions is RFC-0001 work item S3. The OpenClaw plugin and the Claude Code MCP server and hooks of RFC
-§16 are separate artifacts, planned and not built.
+The plugin adds no tools, hooks or MCP servers, and it puts nothing heard into a session. Getting heard items
+into sessions is the ears' work, and each ear is a separate artifact. frond-ear, the ear for Claude seats,
+pushes into a session only what the seat has opted in twice, and wakes it only under RFC-0002's rule (§3.4,
+`built+tested` at frond-ear `405e491`). The OpenClaw prince plugin spike, in
+[`prototype/openclaw-canticle/`](../../prototype/openclaw-canticle/), reads only on request by default and
+wires no wake (`open: #161`).
 
 **Needs:** Linux, Python 3.11 or later, and git with access to github.com. The skill installs `canticle`
 from this repository at a commit you choose, because the prototype has no release and no package on PyPI.

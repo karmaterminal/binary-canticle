@@ -21,4 +21,5 @@ claiming protocol or production status.
   prince plugin ([#97](https://github.com/karmaterminal/binary-canticle/issues/97)):
   an explicit-read heard journal and current view over the host daemon's
   receptor record v1, and an outbound aging table over the prince's own
-  station. No seat runs it.
+  station. Which seats run it is not tracked here; its README cites the
+  last inventory and measurement (#161).

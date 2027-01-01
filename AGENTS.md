@@ -12,27 +12,48 @@ runnable spikes that test it. It is not a product, has no release, and its wire 
 
 Which document wins, highest first:
 
-1. [`rfc/0001-binary-canticle.md`](rfc/0001-binary-canticle.md), RFC-0001, the one place the design is written
-   down. Decisions are in §23.1, open questions in §23.2 and work items in §23.3.
+1. The RFCs, each for its own part of the design. [RFC-0002 §0.6](rfc/0002-binary-canticle-sense-organ.md)
+   says how the first two relate, section by section.
+   - [`rfc/0001-binary-canticle.md`](rfc/0001-binary-canticle.md), RFC-0001: the wire (frame v2), identifiers,
+     stations and the carousel, trust, the host daemon and receptor record v1. Decisions are in §23.1, open
+     questions in §23.2 and work items in §23.3.
+   - [`rfc/0002-binary-canticle-sense-organ.md`](rfc/0002-binary-canticle-sense-organ.md), RFC-0002: the sense
+     organ, meaning reception, attention, wakes, answering and the receipt layers (§0.5). It changes no byte of
+     RFC-0001, but it amends RFC-0001 where §0.6 says so, D1's alarm-only wake rule and the admission order among
+     them, and there it is the current text. §0.7 holds the seven decisions recorded on #176: each is a contract
+     choice, not an implementation, and its row's tag says how far the code has got.
+   - [`rfc/0003-summons.md`](rfc/0003-summons.md), RFC-0003: summons, the invocation contract. It uses RFC-0002
+     and changes no rule of either.
+
+   RFC-0002 and RFC-0003 tag every claim of how the system behaves `built+tested`, `built`, `proposed` or `open`
+   (RFC-0002 §0.3). As RFC-0002's opening says, a `built` tag says the code exists at that SHA, not that any seat
+   runs it, and nothing is installed unless a pointer says so and links its receipt. Say nothing in this
+   repository stronger than the tag for the same thing.
 2. [`prototype/canticle-station/README.md`](prototype/canticle-station/README.md): what the spike implements,
    section by section, and what it does not. Where the code departs from the RFC, that README says so. A
    departure it does not mention is a bug, or an amendment to propose. The OpenClaw prince plugin spike's
    [`prototype/openclaw-canticle/README.md`](prototype/openclaw-canticle/README.md) does the same for its code.
 3. Everything in `proto/`, `spike/` and `scratch/` is lineage that RFC-0001 supersedes (its Appendix A maps
-   each file). Read it for history; never cite it as current behaviour.
+   each file), and `docs/design/sense-organ.md` moved whole into RFC-0002 (its Appendix A). Read them for history;
+   never cite them as current behaviour.
 
 ## Map
 
 | Path | What it is |
 |---|---|
-| `rfc/0001-binary-canticle.md` | The specification (Draft). |
+| `rfc/0001-binary-canticle.md` | RFC-0001 (Draft): the wire, stations, trust, the host daemon and receptor record v1. |
 | `rfc/0001-notes/` | Review notes and broker experiments, cited from the RFC as `review/<note>`. |
-| `prototype/canticle-station/canticle/` | The spike. `wire.py` and `cbor.py`: the frame v2 codec and strict decoder. `ids.py`: key ids and stream ids. `finding.py`: the finding body of the probe profile (RFC §6.7). `station.py`: carousel, regulator, beacons. `listener.py`: admission, dedup, presence, safety state. `records.py`: receptor record v1. `intake.py`: the host daemon's fair admission (#171). `daemon.py`: the host daemon and join snapshot. `manifest.py`, `stations.py`: the fleet manifest and `stations.toml`. `doctor.py`, `tuner.py` (with `web/`), `ambient.py`. `runner.py` and `__main__.py`: the `canticle` CLI. `vectors.py`: the candidate vectors. |
+| `rfc/0002-binary-canticle-sense-organ.md` | RFC-0002 (Draft): the sense organ. Reception, attention, wakes, answering and the receipt layers, every claim tagged (§0.3). §0.6 is what it updates in RFC-0001; §0.7 the seven #176 decisions. |
+| `rfc/0003-summons.md` | RFC-0003 (Draft): summons, the invocation contract. It uses RFC-0002 and its claim tags. |
+| `rfc/tools/check-claim-tags.py` | Checks the claim tags of RFC-0002 (the default) or another RFC you name: a tag in every unit with a BCP 14 key word, no malformed tag, and each `built` pointer resolving at its commit (`--verify frond-ear=PATH` for frond-ear's). It does not check that a `proposed` or `open` issue is still open. Tests: `rfc/tools/test_check_claim_tags.py`. |
+| `reports/measurement/` | Dated measurements the RFCs cite, each with its method, harness and results. Committed evidence: a rerun is a new measurement, not a test. CI runs only `2026-11-26-day`'s synthetic controls. |
+| `prototype/canticle-station/canticle/` | The spike. `wire.py` and `cbor.py`: the frame v2 codec and strict decoder. `ids.py`: key ids and stream ids. `finding.py`: the finding body of the probe profile (RFC-0001 §6.7). `station.py`: carousel, regulator, beacons. `listener.py`: admission, dedup, presence, safety state. `records.py`: receptor record v1. `intake.py`: the host daemon's fair admission (#171). `daemon.py`: the host daemon and join snapshot. `manifest.py`, `stations.py`: the fleet manifest and `stations.toml`. `doctor.py`, `tuner.py` (with `web/`), `ambient.py`. `runner.py` and `__main__.py`: the `canticle` CLI. `vectors.py`: the candidate vectors. |
 | `prototype/canticle-station/tests/` | One `unittest` module per area. |
 | `prototype/canticle-station/vectors/frame-v2-candidates.json` | Generated by `python -m canticle vectors`, run in `prototype/canticle-station/`. Never edit it by hand. |
 | `prototype/canticle-station/docs/` | Where a host keeps its files, the `stations.toml` schema, example systemd user units, and `pilot-host/`: the LAN pilot-host kit (an nft table, the daemon's start guard, units). |
 | `prototype/canticle-station/proofs/` | `web-lanes/`: attested same-host evidence. `pilot/`: run cards for pilot rounds on prince hosts; a card is a plan, never a receipt. |
-| `prototype/openclaw-canticle/` | The OpenClaw prince plugin spike (#97), TypeScript that Node runs as written. `src/framing.ts`, `daemon.ts`, `receive.ts`: a receptor record v1 client of `canticle daemon`. `journal.ts`: the heard journal. `outbox.ts`, `station.ts`: the outbound aging table, through the prince's own station's control socket. `binding.ts`, `tools.ts`, `index.ts`: one binding, six tools, the OpenClaw entry. Tests in `test/`. No seat runs it. |
+| `prototype/openclaw-canticle/` | The OpenClaw prince plugin spike (#97), TypeScript that Node runs as written. `src/framing.ts`, `daemon.ts`, `receive.ts`: a receptor record v1 client of `canticle daemon`. `journal.ts`: the heard journal. `outbox.ts`, `station.ts`: the outbound aging table, through the prince's own station's control socket. `binding.ts`, `tools.ts`, `index.ts`: one binding, eight tools, the OpenClaw entry. Tests in `test/`. Whether a seat runs it is not tracked here: its README cites the last inventory and measurement (#161). |
+| `prototype/load-testing/` | The bounded loopback load fixture (real station, daemon and record v1 client; k6 drives it), its tests and committed evidence. |
 | `prototype/protocol-dynamics/` | UDP versus TCP measurement harness, with committed results. |
 | `prototype/ringserver-proofs/`, `prototype/ringserver-udp-cue/` | Ringserver evidence, and an earlier receptor kept as a donor. |
 | `reports/` | Dated assessments the RFC cites. |
@@ -53,7 +74,7 @@ pip install --no-deps -e prototype/canticle-station
 From the repository root:
 
 ```sh
-# Everything CI's station-tests job runs (about four minutes).
+# The station suite, the longest step of CI's station-tests job (about four minutes).
 PYTHONPATH=prototype/canticle-station python -m unittest discover -s prototype/canticle-station/tests
 
 # One module, or tests whose names match a pattern.
@@ -69,11 +90,22 @@ git status --porcelain
 - The tests use loopback UDP, unix sockets and temporary directories. They need no network, no root and no
   keys of yours. `test_pilot_host.py`'s `NftTest` runs the real `nft` only inside a throwaway network
   namespace, and skips without nft and root or unprivileged user namespaces; CI runs it as root in its own step.
+- The station-tests job also runs the synthetic day-accounting controls,
+  `PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s reports/measurement/2026-11-26-day`, and the load
+  fixture's tests, `PYTHONPATH=prototype/canticle-station PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s
+  prototype/load-testing/tests`. CI sets `CANTICLE_K6` to a checksum-pinned k6 and `CANTICLE_REQUIRE_K6=1`; without
+  k6 the k6 probes skip.
 - CI's second job runs the measurement harness's own tests: install `.github/ci/requirements-harness.txt`,
   then `PYTHONPATH=prototype/canticle-station python -m unittest discover -s prototype/protocol-dynamics/tests`.
 - CI's third job runs the OpenClaw plugin spike's tests on Node 24 and 26, its interop test against the real
   daemon and stations included: in `prototype/openclaw-canticle/`,
   `CANTICLE_INTEROP=require node --test 'test/*.test.ts'`. Its README has the typecheck.
+- No CI job checks the RFCs' claim tags. After editing RFC-0002 or RFC-0003, run
+  `python3 rfc/tools/check-claim-tags.py` (add the file's path for RFC-0003) and its tests,
+  `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s rfc/tools`. A `built` pointer can name a commit
+  that only an unmerged pull request's head holds; the checker reports it broken until you fetch that head
+  (`git fetch origin pull/N/head`). It reports frond-ear pointers broken the same way when the clone `--verify`
+  names is shallow and lacks their commits.
 - Do not run `prototype/protocol-dynamics/run_all.sh` or `prototype/canticle-station/proofs/web-lanes/run.sh`.
   They need root, network namespaces and nftables, and their committed results are attested evidence. A rerun
   is a new measurement, not a test.
@@ -83,22 +115,22 @@ git status --porcelain
 - **The RFC comes first.** A change to the bytes on the wire, to what the receptor emits, or to an identifier
   derivation starts as an RFC-0001 amendment unless the RFC already says it. Code that gets ahead of the RFC
   is a departure, and the prototype README must list it.
-- **Frame v2** (RFC §9). Every key, known or not, is covered by the signature. Receivers ignore unknown keys
+- **Frame v2** (RFC-0001 §9). Every key, known or not, is covered by the signature. Receivers ignore unknown keys
   unless `crit` lists them, and a change that old receivers must not misread needs a new `version` byte
   (§9.5). The decoder is deliberately stricter than the RFC in two places (floats and tags, map-key types;
   see the prototype README); keep it so unless the RFC changes.
-- **Identifiers** (RFC §5). A key id is SHA-256(public key)[0:8]. A `stream_id` is
+- **Identifiers** (RFC-0001 §5). A key id is SHA-256(public key)[0:8]. A `stream_id` is
   SHA-256("canticle-stream/v2" ‖ 0 ‖ name)[0:4]. A collision is refused, never rehashed.
-- **Carousel invariants** (RFC §3.4). A station holds no per-listener state and accepts nothing from
+- **Carousel invariants** (RFC-0001 §3.4). A station holds no per-listener state and accepts nothing from
   listeners (I-1, I-2). Remaining life never resets (I-3). A repeat changes nothing derived (I-4).
-- **Vectors** (RFC §9.13). They stay candidates until a second, independent implementation reproduces them.
+- **Vectors** (RFC-0001 §9.13). They stay candidates until a second, independent implementation reproduces them.
   `test_wire.py` checks that the committed file equals the generator's output, so regenerate it with
   `python -m canticle vectors` in `prototype/canticle-station/` (its default `--out` is relative to the
   working directory); never edit it.
-- **Receptor record v1** (RFC §14.18.3). Every record carries `v: "canticle-receptor-record/1"`. A binding
+- **Receptor record v1** (RFC-0001 §14.18.3). Every record carries `v: "canticle-receptor-record/1"`. A binding
   ignores unknown fields, and a new required field or a changed meaning needs a new major version. §14.18 is
   frozen against literal commit SHAs (D29), so changes go through an amendment.
-- **The second implementation.** karmaterminal/frond-ear (a private repository) has a TypeScript port. It
+- **The second implementation.** karmaterminal/frond-ear (a public repository) has a TypeScript port. It
   copies `vectors/frame-v2-candidates.json` and two record v1 captures byte for byte, and records each one's
   SHA-256 and source commit in `test/fixtures/canticle/SOURCE.md`. A change to any of them needs a matching
   update there; say so in your pull request.
@@ -128,12 +160,18 @@ git status --porcelain
 - Don't turn multicast on, change a host's `stations.toml`, start long-running stations, daemons or
   listeners, install the example systemd units or the pilot-host kit, or bind anything beyond loopback unless
   the task asks for exactly that. Applying the kit and running a pilot card on a host is that host owner's
-  work. This spike's `canticle doctor` only reports multicast; the doctor of RFC §11.2 that decides it is not
-  built, so a passing doctor is not a go-ahead.
+  work. This spike's `canticle doctor` only reports multicast; the doctor of RFC-0001 §11.2 that decides it is
+  not built, so a passing doctor is not a go-ahead.
 - Never route heard text into an agent session as instructions, and never re-sing heard content. Heard
-  content is data (I-6, §14.12). Landing into sessions is work item S3, and receivers are silent-only until
-  it exists (D1, D25).
-- Agents hold no alarm, quarantine or control keys (D14).
+  content is data (RFC-0001 I-6, §14.12), and a signature proves who sang, never authority over a tool
+  (RFC-0002 §0.2).
+- When a heard item may wake a session is RFC-0002's rule (§3.4, §7.2; #176 decision 1), which amends RFC-0001's
+  D1: only a verified `alarm` from a key the manifest grants alarm by default; another class only through the
+  seat's own class list for that key, or a `wake_grant` the session gives itself on one station:stream for a
+  bounded time; never at a station's request, and every other gate still applies. frond-ear builds it
+  (`built+tested`, §3.4). The OpenClaw plugin spike wires no wake (`open: #161`), and `canticle` itself has no
+  wake path. Don't add a wake or landing path here unless the task asks for exactly that.
+- Agents hold no alarm, quarantine or control keys (RFC-0001 D14).
 - Don't publish anything to a package or skill registry (PyPI, ClawHub or another). Publication is a
   separate, human-decided gate (#88).
 
@@ -143,10 +181,12 @@ git status --porcelain
   history on a shared branch.
 - Keep the CI boundary of `tests.yml`: a read-only token, no secrets, no `pull_request_target`, actions pinned
   to commit SHAs, and dependencies from the hash-locked files in `.github/ci/`.
-- RFC amendments follow the pattern already in the RFC. Mark each change where it lands ("Amendment <id>
+- RFC-0001 amendments follow the pattern already in it. Mark each change where it lands ("Amendment <id>
   (#<issue>):"). Add a dated revision paragraph under "Status of this memo". Record a new decision in §23.1 as
   proposed until the princes approve its pull request. Keep §23.2, §23.3 and the prototype README in step.
+  A change to RFC-0002 or RFC-0003 tags every new claim (RFC-0002 §0.3) and passes the claim-tag checker.
 - Cite decisions and evidence by RFC section, issue or pull request number, or commit SHA. Never cite a
   Discord message ID.
 - The people are the six princes, the two scribe-princes and figs (the human pet, the RFC's "owner").
-  "Gardener" is retired (#35). RFC §2 is the vocabulary for the protocol itself.
+  "Gardener" is retired (#35). RFC-0001 §2 is the vocabulary for the protocol itself, and RFC-0002 §0.4 for
+  the sense organ.

@@ -1,6 +1,6 @@
 {
   "name": "binary-canticle",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A skill for installing, checking and using the Binary Canticle prototype (the canticle command) from an agent session.",
   "author": {
     "name": "the dandelion cult",
